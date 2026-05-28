@@ -1,0 +1,13 @@
+# Generated/downloaded data (regenerate via scripts)
+JMdict.xml
+kanji_dictionary.json
+jukugo_map.json
+kanji_index.pt
+
+# Archive (old versions)
+archive/
+
+# Python environment
+venv/
+__pycache__/
+*.pyc
