@@ -1,106 +1,125 @@
 import json
 import xml.etree.ElementTree as ET
 
-CLEAN_XML = "JMdict.xml"
 KANJI_DICT_PATH = "kanji_dictionary.json"
-JUKUGO_OUT_PATH = "jukugo_map.json"
+JMDICT_XML_PATH = "JMdict.xml"
+OUTPUT_DICT_PATH = "kanji_dictionary.json"
+JUKUGO_MAP_PATH = "jukugo_map.json"
 
-def process_dictionaries():
-    # 1. Load your existing 2,136 Kanji list profile
-    print(f"[*] Loading {KANJI_DICT_PATH}...")
-    with open(KANJI_DICT_PATH, 'r', encoding='utf-8') as f:
-        joyo_list = json.load(f)
+def load_target_kanji():
+    with open(KANJI_DICT_PATH, "r", encoding="utf-8") as f:
+        dictionary = json.load(f)
+    return dictionary, set(entry["kanji"] for entry in dictionary)
+
+def parse_priority_vocabulary(target_kanji_set):
+    print("[*] Parsing JMdict XML stream with strict frequency & length filters...")
     
-    # Map characters to their list elements for O(1) in-memory lookups and mutations
-    joyo_map = {entry["kanji"]: entry for entry in joyo_list}
-    joyo_set = set(joyo_map.keys())
+    # Priority tags used by JMdict to identify high-utility everyday words
+    PRIORITY_TAGS = {'ichi1', 'news1', 'spec1', 'spec2', 'gai1'}
     
-    jukugo_map = {}
-    
-    print("[*] Parsing JMdict XML stream (low-memory mode)...")
-    context = ET.iterparse(CLEAN_XML, events=('start', 'end'))
-    context = iter(context)
-    event, root = next(context)
-    
-    kanji_words = []
-    kana_readings = []
-    glosses = []
+    # Temporary storage map for each kanji: { '理': [ (word, reading, gloss, rank_score), ... ] }
+    kanji_matches = {k: [] for k in target_kanji_set}
+    total_compounds_collected = 0
+
+    context = ET.iterparse(JMDICT_XML_PATH, events=('end',))
     
     for event, elem in context:
-        if event == 'end' and elem.tag == 'entry':
-            if kanji_words and kana_readings and glosses:
-                primary_word = kanji_words[0]
-                primary_reading = kana_readings[0]
-                primary_gloss = "; ".join(glosses[:3]) # Limit to top 3 definitions
-                
-                # Task A: Compile Compound Interceptor Map (if word is 2+ Jōyō characters)
-                if len(primary_word) >= 2 and all(char in joyo_set for char in primary_word):
-                    if primary_word not in jukugo_map:
-                        jukugo_map[primary_word] = {
-                            "reading": primary_reading,
-                            "definition": primary_gloss
-                        }
-                
-                # Task B: Harvest examples for individual character profiles
-                for char in primary_word:
-                    if char in joyo_set:
-                        entry = joyo_map[char]
-                        
-                        # Ensure the exemplars block exists
-                        if "exemplars" not in entry:
-                            entry["exemplars"] = {}
-                        
-                        # Use a "general" key to collect clean automated samples safely
-                        if "general" not in entry["exemplars"]:
-                            entry["exemplars"]["general"] = []
-                        
-                        # Keep profiles clean and tightly bound (max 4 high-quality samples)
-                        if len(entry["exemplars"]["general"]) < 4:
-                            exemplar_str = f"{primary_word} ({primary_reading}): {primary_gloss}"
-                            if exemplar_str not in entry["exemplars"]["general"]:
-                                entry["exemplars"]["general"].append(exemplar_str)
+        if elem.tag == 'entry':
+            # 1. Check for frequency/priority markers
+            is_common = False
+            for pri in elem.findall('.//ke_pri') + elem.findall('.//re_pri'):
+                if pri.text in PRIORITY_TAGS or (pri.text and pri.text.startswith('nf')):
+                    is_common = True
+                    break
             
-            # Flush memory references for processed entry nodes
-            kanji_words = []
-            kana_readings = []
-            glosses = []
-            root.clear()
-            
-        elif event == 'end' and elem.tag == 'keb':
-            kanji_words.append(elem.text)
-        elif event == 'end' and elem.tag == 'reb':
-            kana_readings.append(elem.text)
-        elif event == 'end' and elem.tag == 'gloss':
-            if elem.text:
-                glosses.append(elem.text)
+            if not is_common:
+                elem.clear()
+                continue
 
-    # 2. Synchronize the pre-baked text block inside rag_payload to expose the new exemplars to the vector space
-    print("[*] Synchronizing RAG payload blocks with new automated exemplars...")
-    for entry in joyo_list:
-        general_ex = entry.get("exemplars", {}).get("general", [])
-        
-        # Append the new exemplars right onto the bottom of the existing string layout
-        if general_ex:
-            ex_lines = ["\nCommon Compounds:"]
-            for ex in general_ex:
-                ex_lines.append(f"- {ex}")
-            
-            # If the string doesn't already contain the words, append them
-            if "Common Compounds:" not in entry["rag_payload"]:
-                entry["rag_payload"] += "\n".join(ex_lines)
+            # 2. Extract written form (Kanji) and reading (Kana)
+            keb_node = elem.find('.//keb')
+            reb_node = elem.find('.//reb')
+            if keb_node is None or reb_node is None:
+                elem.clear()
+                continue
+                
+            word = keb_node.text
+            reading = reb_node.text
+            word_len = len(word)
 
-    # Save the newly enriched 2,136 character dictionary list
-    print(f"[+] Writing enriched data back to {KANJI_DICT_PATH}...")
-    with open(KANJI_DICT_PATH, 'w', encoding='utf-8') as f:
-        json.dump(joyo_list, f, ensure_ascii=False, indent=2)
+            # Skip massive phrases or words that are too long to keep exemplars tight
+            if word_len > 4:
+                elem.clear()
+                continue
+
+            # 3. Extract clean English definitions (Glosses)
+            glosses = [g.text for g in elem.findall('.//gloss') if g.text]
+            if not glosses:
+                elem.clear()
+                continue
+            clean_gloss = "; ".join(glosses[:2]) # Keep top two definitions
+
+            # 4. Map the valid common word to any contained Jōyō Kanji
+            for char in word:
+                if char in target_kanji_set:
+                    # Scoring system: Favor standard 2-character combinations (core binary jukugo)
+                    # Length 2 = Rank 1 (best), Length 3 = Rank 2, Length 4 = Rank 3
+                    rank_score = word_len
+                    
+                    kanji_matches[char].append({
+                        "word": word,
+                        "reading": reading,
+                        "gloss": clean_gloss,
+                        "rank": rank_score
+                    })
+                    total_compounds_collected += 1
+
+            elem.clear() # Free memory allocation
+
+    print(f" -> Staged {total_compounds_collected} high-frequency compound vectors.")
+    return list(kanji_matches.items())
+
+def compile_assets():
+    dictionary, kanji_set = load_target_kanji()
+    kanji_vocabulary_list = parse_priority_vocabulary(kanji_set)
+    
+    print("\n[*] Synchronizing RAG payload blocks with premium high-utility exemplars...")
+    runtime_lookup_map = {}
+
+    # Convert the processed list back into a dictionary map
+    vocab_map = dict(kanji_vocabulary_list)
+
+    for entry in dictionary:
+        kanji = entry["kanji"]
+        matches = vocab_map.get(kanji, [])
         
-    # Save the lightweight runtime interceptor map
-    print(f"[+] Writing compiled runtime lookup map to {JUKUGO_OUT_PATH}...")
-    with open(JUKUGO_OUT_PATH, 'w', encoding='utf-8') as f:
-        json.dump(jukugo_map, f, ensure_ascii=False, indent=2)
+        # Sort matches: Shortest word length first (foundational entries surface naturally)
+        matches.sort(key=lambda x: x["rank"])
         
-    print(f"[+] Pipeline complete! Interception database contains {len(jukugo_map)} valid Jōyō compounds.")
+        # Take the top 5 highest-utility everyday words
+        premium_selection = matches[:5]
+        
+        formatted_exemplars = []
+        for item in premium_selection:
+            display_str = f"{item['word']} ({item['reading']}): {item['gloss']}"
+            formatted_exemplars.append(display_str)
+            
+            # Map for offline fast cross-referencing
+            runtime_lookup_map[item['word']] = item['reading']
+
+        # Inject into data schema
+        entry["exemplars"]["general"] = formatted_exemplars
+
+    print("[+] Writing high-frequency data back to kanji_dictionary.json...")
+    with open(OUTPUT_DICT_PATH, "w", encoding="utf-8") as f:
+        json.dump(dictionary, f, ensure_ascii=False, indent=2)
+
+    print("[+] Writing compiled runtime lookup map to jukugo_map.json...")
+    with open(JUKUGO_MAP_PATH, "w", encoding="utf-8") as f:
+        json.dump(runtime_lookup_map, f, ensure_ascii=False, indent=2)
+
+    print("[+] Pipeline asset compilation complete.")
 
 if __name__ == "__main__":
-    process_dictionaries()
+    compile_assets()
 

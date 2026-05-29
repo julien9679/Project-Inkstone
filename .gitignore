@@ -4,6 +4,16 @@ kanji_dictionary.json
 jukugo_map.json
 kanji_index.pt
 
+# Downloaded resources (regenerate via download_meta_resources.py)
+kanjidic2.xml
+kanjivg.xml
+dictionary.txt
+Unihan_Readings.txt
+Unihan_IRGSources.txt
+
+# Session artifacts
+session-ses_*.md
+
 # Archive (old versions)
 archive/
 
