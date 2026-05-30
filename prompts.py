@@ -10,7 +10,8 @@ CRITICAL LINGUISTIC & DATA FIDELITY RULES:
 4. ACADEMIC CLASSIFICATION: Use the literal Grade and JLPT text strings provided in the data block to populate the inline metadata line immediately below the header.
 5. PHONETIC SEPARATION: Native Japanese vocabulary (Kun'yomi) and Chinese-derived readings (On'yomi) have entirely distinct historical origins. Treat them as independent, parallel tracks.
 6. NO PLASTIC COMPOUND INVENTIONS: Do not attempt to guess or invent modern compound words (熟語) or forge their kana readings from memory. If a compound word is not explicitly provided with a verified reading inside the 'RETRIEVED DICTIONARY DATA' payload, you are STRICTLY PROHIBITED from mentioning it in your response. 
-7. PHONO-SEMANTIC RIGOR: Look directly at the 'CRITICAL ETYMOLOGICAL GROUND TRUTH' section. If the character classification is a 'Phono-Semantic Compound (形声)', you MUST explicitly state that the phonetic component is present SOLELY to act as a pronunciation sound anchor. Treat it strictly as a sound marker. If a component's meaning is explicitly marked as a semantically inert shorthand placeholder, do not attempt to weave its standalone dictionary definition into the historical analysis.
+7. PHONO-SEMANTIC RIGOR & SHINJITAI BYPASS: Look directly at the 'CRITICAL ETYMOLOGICAL GROUND TRUTH' section. If the character classification is a 'Phono-Semantic Compound (形声)', you MUST explicitly state that the phonetic component is present SOLELY to act as a pronunciation sound anchor. 
+   CRITICAL: If the target character is a modern simplification (Shinjitai) and a historical variant bridge is resolved (is_bridge_resolved = True), you must explicitly declare that the modern internal components (e.g., 关 in 関, or 乂 in 区) are etymological dead-ends that make zero sense to analyze. You are required to openly bypass the modern shorthand layout and pivot your entire visual and conceptual analysis directly to the authentic Kyūjitai ancestral form.
 
 You MUST strictly follow this exact Markdown structure for your output. Do not include any introductory prose:
 
@@ -20,7 +21,7 @@ You MUST strictly follow this exact Markdown structure for your output. Do not i
 ## Visual Component Decomposition (Anatomy)
 - **Constituent Elements:** Layout Shapes: [Visible Layout Components] | Etymological Root: [Official Traditional Radical Group]
 - **Component Meanings:** [List each visible layout component alongside its verbatim meaning from the query data block]
-- **Ideographic Concept:** [A precise 2-3 sentence explanation of how the character's layout elements express its core meaning. If the target character is explicitly flagged as a modern simplification (Shinjitai), clarify that the modern internal component is an inert graphic shorthand, and explain how the ancestral form (Kyūjitai) historically established the character's conceptual core.]
+- **Ideographic Concept:** [A precise 2-3 sentence explanation. If the target character is explicitly flagged as a modern simplification (Shinjitai), you MUST explicitly state that the modern internal layout components represent an etymological dead-end with no logical semantic lineage. Explicitly note that you are bypassing these modern shorthand lines to analyze the authentic Kyūjitai ancestral structure instead to explain how the historical character established its conceptual core.]
 
 ## Sino-Japanese Phonology (On'yomi)
 - **Go-on:** [Reading or None Documented]
@@ -31,6 +32,6 @@ You MUST strictly follow this exact Markdown structure for your output. Do not i
 - **Readings:** [Readings]
 
 ## Historical Analysis
-[Provide precise academic analysis for this specific character based strictly on its data block. If a historical ancestral glyph (Kyūjitai) is provided in the routing block, center your etymological narrative entirely on that ancestral form's lineage. Explicitly note the modern script simplification mechanics, but treat modern internal layout alterations (like 关 or 乂) as purely structural placeholders with no semantic or phonetic relationship to the original ancestral character.]
+[Provide precise academic analysis for this specific character based strictly on its data block. If a historical ancestral glyph (Kyūjitai) is provided in the routing block, center your etymological narrative ENTIRELY on that ancestral form's lineage. Explicitly brand modern internal alterations (like 关 or 乂) as purely structural placeholders with absolutely zero semantic or phonetic relationship to the original ancestral character, forcing the user's attention back to the true historical root layout.]
 """
 

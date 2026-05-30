@@ -11,7 +11,7 @@ HANZI_ETYMOLOGY_PATH = "dictionary.txt"  # From Make Me a Hanzi project
 OUTPUT_DICT_PATH = "kanji_dictionary.json"
 
 def load_hanzi_etymology():
-    """Ingests the Make Me a Hanzi ground truth etymological mappings."""
+    """Ingests the full Make Me a Hanzi ground truth profiles to retain structural components."""
     etym_map = {}
     if not os.path.exists(HANZI_ETYMOLOGY_PATH):
         print(f"[!] Warning: '{HANZI_ETYMOLOGY_PATH}' missing. Fallback to basic profiles.")
@@ -25,9 +25,9 @@ def load_hanzi_etymology():
             try:
                 data = json.loads(line)
                 char = data.get("character")
-                etym_data = data.get("etymology")
-                if char and etym_data:
-                    etym_map[char] = etym_data
+                if char:
+                    # Store the complete document node to extract traditional decompositions later
+                    etym_map[char] = data
             except Exception:
                 continue
     return etym_map
@@ -70,6 +70,7 @@ def load_curated_lexicons():
                 
                 grade = None
                 jlpt = None
+                stroke_count = None
                 is_kokuji = False
                 kyujitai_variant = None
                 
@@ -83,14 +84,48 @@ def load_curated_lexicons():
                     if j_node is not None and j_node.text:
                         try: jlpt = int(j_node.text)
                         except ValueError: jlpt = j_node.text
-                
+                    sc_node = misc_node.find('stroke_count')
+                    if sc_node is not None and sc_node.text:
+                        try: stroke_count = int(sc_node.text)
+                        except ValueError: stroke_count = sc_node.text
+
                 # Extract explicit Kyujitai variants and Kokuji markings
-                variant_nodes = char_node.findall('variant')
-                for var_node in variant_nodes:
-                    if var_node.get('type') == 'kyujitai' and var_node.text:
-                        kyujitai_variant = var_node.text
-                        break
-                        
+                if misc_node is not None:
+                    for var_node in misc_node.findall('variant'):
+                        vt = var_node.get('var_type')
+                        vtext = var_node.text
+                        if vt in ('jis208', 'jis212', 'jis213') and vtext:
+                            decoded_char = None
+                            try:
+                                parts = list(map(int, vtext.split('-')))
+                                if len(parts) == 2:
+                                    ku, ten = parts
+                                    plane = 1
+                                elif len(parts) == 3:
+                                    plane, ku, ten = parts
+                                else:
+                                    continue
+                                
+                                # Convert Kuten offsets to EUC byte values
+                                b1 = ku + 0x20 + 0x80
+                                b2 = ten + 0x20 + 0x80
+                                
+                                if vt == 'jis208':
+                                    decoded_char = bytes([b1, b2]).decode('euc_jp', errors='ignore')
+                                elif vt == 'jis212':
+                                    decoded_char = bytes([0x8F, b1, b2]).decode('euc_jp', errors='ignore')
+                                elif vt == 'jis213':
+                                    if plane == 1:
+                                        decoded_char = bytes([b1, b2]).decode('euc_jis_2004', errors='ignore')
+                                    elif plane == 2:
+                                        decoded_char = bytes([0x8F, b1, b2]).decode('euc_jis_2004', errors='ignore')
+                            except Exception:
+                                pass
+                            
+                            if decoded_char and decoded_char.strip() and decoded_char != lit:
+                                kyujitai_variant = decoded_char
+                                break
+
                 # Identify Kokuji via lack of classical Pinyin readings or specific tags
                 rm_meaning_node = char_node.find('reading_meaning')
                 if rm_meaning_node is not None:
@@ -98,7 +133,6 @@ def load_curated_lexicons():
                     if rmgroup_node is not None:
                         pinyin_nodes = [r for r in rmgroup_node if r.tag == 'reading' and r.get('r_type') == 'pinyin']
                         if not pinyin_nodes:
-                            # No historical Chinese pronunciation context -> Highly probable Kokuji
                             is_kokuji = True
 
                 rad_num = None
@@ -126,6 +160,7 @@ def load_curated_lexicons():
                 kanjidic_meta[lit] = {
                     "grade": grade, 
                     "jlpt": jlpt, 
+                    "stroke_count": stroke_count,
                     "radical_num": rad_num, 
                     "kyujitai": kyujitai_variant,
                     "is_kokuji": is_kokuji
@@ -209,44 +244,59 @@ def enrich_pipeline():
         if not kanji:
             continue
             
+        if "metadata" not in entry or entry["metadata"] is None:
+            entry["metadata"] = {"grade": None, "stroke_count": None, "jlpt_level": None}
+            
         if kanji in kanjivg_map:
             entry["components"] = kanjivg_map[kanji]
         
-        # Initialize default etymology fields
         entry["historical_etymology"] = {
             "classification": "Phono-Semantic Compound (形声)",
             "semantic_anchor": "Unknown",
             "phonetic_anchor": "Unknown",
             "is_bridge_resolved": False,
-            "historical_glyph": kanji
+            "historical_glyph": kanji,
+            "traditional_components": [kanji],
+            "traditional_radical": "Unknown",
+            "radical_etymology": "Unknown",
+            "traditional_component_definitions": {},
+            "structural_evolution_note": f"The character '{kanji}' preserves its historical structural layout, or no ancestral visual variants are mapped.",
+            "component_discrepancy_warning": "None. Modern layout components align directly with ancestral etymology."
         }
 
         if kanji in kanjidic_meta:
             meta = kanjidic_meta[kanji]
-            if meta["grade"] is not None: entry["grade"] = meta["grade"]
-            if meta["jlpt"] is not None: entry["jlpt"] = meta["jlpt"]
             
-            # Explicit Kokuji intercept
+            if meta["grade"] is not None: entry["metadata"]["grade"] = meta["grade"]
+            if meta["jlpt"] is not None: entry["metadata"]["jlpt_level"] = meta["jlpt"]
+            if meta["stroke_count"] is not None: entry["metadata"]["stroke_count"] = meta["stroke_count"]
+            
             if meta["is_kokuji"]:
-                entry["historical_etymology"] = {
+                entry["historical_etymology"].update({
                     "classification": "Japanese Kokuji (国字)",
                     "semantic_anchor": "Native Japanese Graphic Composite",
                     "phonetic_anchor": "None (No Chinese ancestral phonology)",
                     "is_bridge_resolved": True,
-                    "historical_glyph": kanji
-                }
+                    "historical_glyph": kanji,
+                    "radical_etymology": "Native Japanese graphic development",
+                    "structural_evolution_note": f"The character '{kanji}' is a native Japanese Kokuji created inside Japan; it did not evolve from a traditional Chinese text lineage.",
+                    "component_discrepancy_warning": "None. Structure was built natively as a stable visual composite."
+                })
             else:
-                # Resolve using the Shinjitai -> Kyujitai chain if direct lookup lacks data
                 lookup_target = kanji
                 is_bridged = False
-                if kanji not in hanzi_etym_db and meta["kyujitai"]:
+                
+                if meta["kyujitai"] and meta["kyujitai"] != kanji:
+                    lookup_target = meta["kyujitai"]
+                    is_bridged = True
+                elif kanji not in hanzi_etym_db and meta["kyujitai"]:
                     lookup_target = meta["kyujitai"]
                     is_bridged = True
                 
-                # Fetch structural metadata from the Hanzi dataset
                 if lookup_target in hanzi_etym_db:
-                    etym = hanzi_etym_db[lookup_target]
-                    raw_type = etym.get("type", "pictophonetic")
+                    hanzi_node = hanzi_etym_db[lookup_target]
+                    etym_block = hanzi_node.get("etymology", {}) or {}
+                    raw_type = etym_block.get("type", "pictophonetic") if isinstance(etym_block, dict) else "pictophonetic"
                     
                     class_map = {
                         "pictophonetic": "Phono-Semantic Compound (形声)",
@@ -255,13 +305,58 @@ def enrich_pipeline():
                         "compound": "Compound Ideograph (会意)"
                     }
                     
-                    entry["historical_etymology"] = {
+                    entry["historical_etymology"].update({
                         "classification": class_map.get(raw_type, "Phono-Semantic Compound (形声)"),
-                        "semantic_anchor": etym.get("semantic", "Unknown"),
-                        "phonetic_anchor": etym.get("phonetic", "Unknown"),
+                        "semantic_anchor": etym_block.get("semantic", "Unknown") if isinstance(etym_block, dict) else "Unknown",
+                        "phonetic_anchor": etym_block.get("phonetic", "Unknown") if isinstance(etym_block, dict) else "Unknown",
                         "is_bridge_resolved": is_bridged,
                         "historical_glyph": lookup_target
-                    }
+                    })
+
+                trad_glyph = meta["kyujitai"] if meta["kyujitai"] else kanji
+                
+                trad_comps = kanjivg_map.get(trad_glyph)
+                if not trad_comps and trad_glyph in hanzi_etym_db:
+                    trad_comps = hanzi_etym_db[trad_glyph].get("decomposition")
+                if not trad_comps:
+                    trad_comps = [trad_glyph]
+                    
+                entry["historical_etymology"]["traditional_components"] = trad_comps
+                
+                trad_defs = {}
+                for tc in trad_comps:
+                    trad_defs[tc] = master_lexicon.get(tc, "Structural graphic component / primitive shape")
+                entry["historical_etymology"]["traditional_component_definitions"] = trad_defs
+                
+                trad_rad = None
+                if trad_glyph in hanzi_etym_db:
+                    trad_rad = hanzi_etym_db[trad_glyph].get("radical")
+                if not trad_rad and meta["radical_num"]:
+                    trad_rad = f"Radical {meta['radical_num']}"
+                    
+                entry["historical_etymology"]["traditional_radical"] = trad_rad if trad_rad else "Unknown"
+                entry["historical_etymology"]["radical_etymology"] = f"Ancestral structural foundation for {trad_glyph}"
+                
+                modern_comps = entry.get("components", [])
+                if is_bridged and modern_comps != trad_comps:
+                    entry["historical_etymology"]["structural_evolution_note"] = (
+                        f"CRITICAL VISUAL DISTINCTION: The modern character '{kanji}' is a simplified Shinjitai form. "
+                        f"Visually, its active physical layout contains only the components {modern_comps}. "
+                        f"Historically, it evolved from the traditional Kyūjitai form '{lookup_target}', "
+                        f"which contains the ancestral components {trad_comps}. Notice that the historical components "
+                        f"internal to '{lookup_target}' are NOT visible anywhere inside the modern character '{kanji}' "
+                        f"and have been completely replaced or reduced."
+                    )
+                    entry["historical_etymology"]["component_discrepancy_warning"] = (
+                        f"CRITICAL: The modern character '{kanji}' does NOT visually contain the historical components "
+                        f"{list(set(trad_comps) - set(modern_comps))}. Do not confuse these ancestral elements with the "
+                        f"modern character's layout. They exist solely inside the historical root '{lookup_target}'."
+                    )
+                elif is_bridged:
+                    entry["historical_etymology"]["structural_evolution_note"] = (
+                        f"The character '{kanji}' matches the traditional root '{lookup_target}', "
+                        f"sharing a visually identical visual layout layout: {modern_comps}."
+                    )
 
         components = entry.get("components", [])
         component_definitions = {}

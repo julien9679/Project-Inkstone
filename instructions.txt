@@ -16,10 +16,10 @@ Create dictionary:
 python3 convert_kanji.py
 
 4
-python3 build_assets.py
+python3 enrich_dictionary.py
 
 5
-python3 enrich_dictionary.py
+python3 build_assets.py
 
 
 Convert to vector matrix:

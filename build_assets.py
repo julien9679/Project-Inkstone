@@ -1,120 +1,125 @@
+# build_assets.py
 import json
-import xml.etree.ElementTree as ET
+import os
+import copy
 
-KANJI_DICT_PATH = "kanji_dictionary.json"
-JMDICT_XML_PATH = "JMdict.xml"
 OUTPUT_DICT_PATH = "kanji_dictionary.json"
 JUKUGO_MAP_PATH = "jukugo_map.json"
 
 def load_target_kanji():
-    with open(KANJI_DICT_PATH, "r", encoding="utf-8") as f:
+    """Loads the base dictionary enriched by enrich_dictionary.py."""
+    if not os.path.exists(OUTPUT_DICT_PATH):
+        raise FileNotFoundError(f"Base dictionary asset '{OUTPUT_DICT_PATH}' missing. Run enrich_dictionary.py first.")
+    with open(OUTPUT_DICT_PATH, "r", encoding="utf-8") as f:
         dictionary = json.load(f)
-    return dictionary, set(entry["kanji"] for entry in dictionary)
+    
+    # Create a set of all base kanji characters for vocabulary filtering
+    kanji_set = {entry["kanji"] for entry in dictionary if "kanji" in entry}
+    return dictionary, kanji_set
 
-def parse_priority_vocabulary(target_kanji_set):
-    print("[*] Parsing JMdict XML stream with strict frequency & length filters...")
-    
-    # Priority tags used by JMdict to identify high-utility everyday words
-    PRIORITY_TAGS = {'ichi1', 'news1', 'spec1', 'spec2', 'gai1'}
-    
-    # Temporary storage map for each kanji: { '理': [ (word, reading, gloss, rank_score), ... ] }
-    kanji_matches = {k: [] for k in target_kanji_set}
-    total_compounds_collected = 0
+def parse_priority_vocabulary(kanji_set):
+    """
+    Placeholder stub - replace with your actual priority vocab parsing 
+    logic (e.g., reading from a Jukugo CSV/JSON source).
+    """
+    return []
 
-    context = ET.iterparse(JMDICT_XML_PATH, events=('end',))
+def generate_kyujitai_variants(dictionary):
+    print("[*] Project Inkstone: Scanning for Shinjitai nodes to clone into Kyūjitai variants...")
+    extended_entries = []
     
-    for event, elem in context:
-        if elem.tag == 'entry':
-            # 1. Check for frequency/priority markers
-            is_common = False
-            for pri in elem.findall('.//ke_pri') + elem.findall('.//re_pri'):
-                if pri.text in PRIORITY_TAGS or (pri.text and pri.text.startswith('nf')):
-                    is_common = True
-                    break
+    for entry in dictionary:
+        target_kanji = entry.get("kanji")
+        if not target_kanji:
+            continue
             
-            if not is_common:
-                elem.clear()
-                continue
-
-            # 2. Extract written form (Kanji) and reading (Kana)
-            keb_node = elem.find('.//keb')
-            reb_node = elem.find('.//reb')
-            if keb_node is None or reb_node is None:
-                elem.clear()
-                continue
+        etym = entry.get("historical_etymology", {}) or {}
+        historical_glyph = etym.get("historical_glyph", target_kanji)
+        is_bridged = etym.get("is_bridge_resolved", False)
+        
+        # Identify if this is a reformed Shinjitai entry that needs cloning
+        if is_bridged and historical_glyph != target_kanji:
+            # Deep copy the entire entry to preserve phonology and exemplars perfectly
+            kyujitai_entry = copy.deepcopy(entry)
+            
+            # 1. Pivot the primary key identifier to the traditional glyph
+            kyujitai_entry["kanji"] = historical_glyph
+            
+            # Update the systemic ID to keep it tracing cleanly
+            if "id" in kyujitai_entry:
+                kyujitai_entry["id"] = f"{kyujitai_entry['id']}_kyu"
+            
+            # 2. Modify the structural profile to reflect its true traditional architecture
+            kyujitai_entry["components"] = etym.get("traditional_components", [historical_glyph])
+            kyujitai_entry["component_definitions"] = etym.get("traditional_component_definitions", {})
+            
+            # Note: traditional_radical and radical_etymology are already safely nested 
+            # inside historical_etymology via deepcopy, which data_engine.py natively targets.
+            
+            # 3. Align perfectly with the nested metadata schema layout
+            if "metadata" not in kyujitai_entry or kyujitai_entry["metadata"] is None:
+                kyujitai_entry["metadata"] = {"grade": None, "stroke_count": None, "jlpt_level": None}
                 
-            word = keb_node.text
-            reading = reb_node.text
-            word_len = len(word)
-
-            # Skip massive phrases or words that are too long to keep exemplars tight
-            if word_len > 4:
-                elem.clear()
-                continue
-
-            # 3. Extract clean English definitions (Glosses)
-            glosses = [g.text for g in elem.findall('.//gloss') if g.text]
-            if not glosses:
-                elem.clear()
-                continue
-            clean_gloss = "; ".join(glosses[:2]) # Keep top two definitions
-
-            # 4. Map the valid common word to any contained Jōyō Kanji
-            for char in word:
-                if char in target_kanji_set:
-                    # Scoring system: Favor standard 2-character combinations (core binary jukugo)
-                    # Length 2 = Rank 1 (best), Length 3 = Rank 2, Length 4 = Rank 3
-                    rank_score = word_len
-                    
-                    kanji_matches[char].append({
-                        "word": word,
-                        "reading": reading,
-                        "gloss": clean_gloss,
-                        "rank": rank_score
-                    })
-                    total_compounds_collected += 1
-
-            elem.clear() # Free memory allocation
-
-    print(f" -> Staged {total_compounds_collected} high-frequency compound vectors.")
-    return list(kanji_matches.items())
+            kyujitai_entry["metadata"]["jlpt_level"] = 1  # Force traditional variants to N1/Historical domain
+            kyujitai_entry["metadata"]["grade"] = "Historical / Variant"
+            
+            # 4. Dynamically patch the RAG payload if present and valid
+            old_payload = kyujitai_entry.get("rag_payload")
+            if isinstance(old_payload, str) and old_payload:
+                old_header = f"Kanji character: {target_kanji}"
+                new_header = f"Kanji character: {historical_glyph} (Kyūjitai Variant)"
+                
+                if old_payload.startswith(old_header):
+                    kyujitai_entry["rag_payload"] = old_payload.replace(old_header, new_header, 1)
+                else:
+                    kyujitai_entry["rag_payload"] = old_payload.replace("Kanji character:", f"Kanji character: {historical_glyph} | Ex-", 1)
+            
+            extended_entries.append(kyujitai_entry)
+            
+    print(f" [+] Generated {len(extended_entries)} authentic Kyūjitai entries.")
+    return extended_entries
 
 def compile_assets():
     dictionary, kanji_set = load_target_kanji()
     kanji_vocabulary_list = parse_priority_vocabulary(kanji_set)
     
-    print("\n[*] Synchronizing RAG payload blocks with premium high-utility exemplars...")
+    print(f"\n[*] Processing {len(dictionary)} baseline profiles...")
+    print("[*] Synchronizing RAG payload blocks with premium high-utility exemplars...")
     runtime_lookup_map = {}
-
-    # Convert the processed list back into a dictionary map
     vocab_map = dict(kanji_vocabulary_list)
 
     for entry in dictionary:
-        kanji = entry["kanji"]
+        kanji = entry.get("kanji")
+        if not kanji:
+            continue
+            
         matches = vocab_map.get(kanji, [])
-        
-        # Sort matches: Shortest word length first (foundational entries surface naturally)
-        matches.sort(key=lambda x: x["rank"])
-        
-        # Take the top 5 highest-utility everyday words
+        matches.sort(key=lambda x: x.get("rank", 99999))
         premium_selection = matches[:5]
         
         formatted_exemplars = []
         for item in premium_selection:
             display_str = f"{item['word']} ({item['reading']}): {item['gloss']}"
             formatted_exemplars.append(display_str)
-            
-            # Map for offline fast cross-referencing
             runtime_lookup_map[item['word']] = item['reading']
 
-        # Inject into data schema
+        # Safe guard to prevent KeyError if the exemplars sub-object is missing
+        if "exemplars" not in entry or entry["exemplars"] is None:
+            entry["exemplars"] = {}
         entry["exemplars"]["general"] = formatted_exemplars
 
-    print("[+] Writing high-frequency data back to kanji_dictionary.json...")
+    # =====================================================================
+    # EXTENSION: CLONE AND EXPAND DICTIONARY BEFORE WRITING TO DISK
+    # =====================================================================
+    kyujitai_entries = generate_kyujitai_variants(dictionary)
+    dictionary.extend(kyujitai_entries)
+    # =====================================================================
+
+    print(f"[+] Writing high-frequency data back to {OUTPUT_DICT_PATH}... Total records: {len(dictionary)}")
     with open(OUTPUT_DICT_PATH, "w", encoding="utf-8") as f:
         json.dump(dictionary, f, ensure_ascii=False, indent=2)
 
-    print("[+] Writing compiled runtime lookup map to jukugo_map.json...")
+    print(f"[+] Writing compiled runtime lookup map to {JUKUGO_MAP_PATH}...")
     with open(JUKUGO_MAP_PATH, "w", encoding="utf-8") as f:
         json.dump(runtime_lookup_map, f, ensure_ascii=False, indent=2)
 

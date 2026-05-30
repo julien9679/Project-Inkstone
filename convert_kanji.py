@@ -15,7 +15,7 @@ def load_kunyomi_map(kun_csv_path: str) -> dict:
     with open(kun_csv_path, mode='r', encoding='utf-8') as f:
         reader = csv.reader(f)
         
-        # Skip header line if present (e.g., Kanji,Readings)
+        # Skip header line if present
         try:
             next(reader)
         except StopIteration:
@@ -26,8 +26,6 @@ def load_kunyomi_map(kun_csv_path: str) -> dict:
                 continue
             
             kanji = row[0].strip()
-            # Capture all trailing columns as comma-separated Kun readings,
-            # stripping whitespace and filtering out empty fields.
             readings = [col.strip() for col in row[1:] if col.strip()]
             
             kun_map[kanji] = readings
@@ -43,17 +41,15 @@ def convert_csv_to_normalized_json(onyomi_path: str, kunyomi_path: str, json_pat
         print(f"Error: Could not find the On-yomi file '{onyomi_path}'.")
         return
 
-    # 1. Build the Kun-yomi lookup table first
     print("Parsing Kun-yomi data mapping...")
     kun_lookup = load_kunyomi_map(kunyomi_path)
 
     kanji_entries = []
 
-    # 2. Process the primary On-yomi dataset
     print("Processing primary On-yomi dataset and merging structures...")
     with open(onyomi_path, mode='r', encoding='utf-8') as f:
         reader = csv.reader(f)
-        next(reader) # Skip the original header line
+        next(reader) # Skip the header line
         
         for idx, row in enumerate(reader):
             if not row or not row[0].strip():
@@ -64,14 +60,11 @@ def convert_csv_to_normalized_json(onyomi_path: str, kunyomi_path: str, json_pat
             kan_on = row[2].strip() if len(row) > 2 and row[2].strip() else None
             to_on = row[3].strip() if len(row) > 3 and row[3].strip() else None
             
-            # Fetch corresponding Kun readings from our lookup table (default to empty list if none)
             kun_readings = kun_lookup.get(kanji, [])
             
-            joyo_id = f"joyo_{idx + 1:04d}"
+            # Dynamic ID allocation instead of forcing a fixed set ceiling
+            profile_id = f"inkstone_{idx + 1:04d}"
             
-            # 3. Construct a strictly separated text block to act as an LLM prompt guardrail.
-            # Isolating "Sino-Japanese Phonology" from "Native Japanese Vocabulary" 
-            # mathematically signals distinct contexts to the embedding model.
             payload_lines = [
                 f"Kanji character: {kanji}",
                 "Sino-Japanese Phonology (On'yomi):",
@@ -82,17 +75,16 @@ def convert_csv_to_normalized_json(onyomi_path: str, kunyomi_path: str, json_pat
             ]
             
             if kun_readings:
-                # Join the parsed readings array cleanly back for the text prompt
                 payload_lines.append(f"- Readings: {', '.join(kun_readings)}")
             else:
                 payload_lines.append("- Readings: None documented")
                 
             rag_payload = "\n".join(payload_lines)
             
-            # 4. Map values precisely to your Multi-Layer JSON schema
+            # Integrated foundational schema placeholders for structural scaling
             entry = {
                 "kanji": kanji,
-                "id": joyo_id,
+                "id": profile_id,
                 "metadata": {
                     "grade": None,
                     "stroke_count": None,
@@ -105,10 +97,18 @@ def convert_csv_to_normalized_json(onyomi_path: str, kunyomi_path: str, json_pat
                         "to_on": to_on,
                         "kanyo_on": None  
                     },
-                    "kun_yomi": kun_readings  # Now populated as a clean list of strings
+                    "kun_yomi": kun_readings  
+                },
+                "components": [],
+                "component_definitions": {},
+                "historical_etymology": {
+                    "historical_glyph": kanji,
+                    "is_bridge_resolved": False,
+                    "classification": "Unknown"
                 },
                 "exemplars": {
-                    "go_on": [],          
+                    "general": [],
+                    "go_on": [],              
                     "kan_on": [],
                     "to_on": [],
                     "kanyo_on": []
@@ -118,10 +118,10 @@ def convert_csv_to_normalized_json(onyomi_path: str, kunyomi_path: str, json_pat
             
             kanji_entries.append(entry)
 
-    # Output the unified structured records to file
     with open(json_path, mode='w', encoding='utf-8') as f:
         json.dump(kanji_entries, f, ensure_ascii=False, indent=2)
 
+    # Completely agnostic print statement relying on truth from len()
     print(f"\nSuccess! Unified {len(kanji_entries)} complete Kanji profiles.")
     print(f"Output saved to: {os.path.abspath(json_path)}")
 
@@ -131,3 +131,4 @@ if __name__ == "__main__":
         kunyomi_path='joyokanji-kunyomi.csv', 
         json_path='kanji_dictionary.json'
     )
+
