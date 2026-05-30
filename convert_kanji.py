@@ -62,7 +62,7 @@ def convert_csv_to_normalized_json(onyomi_path: str, kunyomi_path: str, json_pat
             
             kun_readings = kun_lookup.get(kanji, [])
             
-            # Dynamic ID allocation instead of forcing a fixed set ceiling
+            # Dynamic ID allocation with project-specific namespace
             profile_id = f"inkstone_{idx + 1:04d}"
             
             payload_lines = [
@@ -81,14 +81,18 @@ def convert_csv_to_normalized_json(onyomi_path: str, kunyomi_path: str, json_pat
                 
             rag_payload = "\n".join(payload_lines)
             
-            # Integrated foundational schema placeholders for structural scaling
+            # Integrated foundational schema placeholders for complete structural convergence
             entry = {
-                "kanji": kanji,
                 "id": profile_id,
+                "kanji": kanji,
                 "metadata": {
                     "grade": None,
                     "stroke_count": None,
                     "jlpt_level": None
+                },
+                "pan_cjk_readings": {
+                    "mandarin": None,
+                    "hangul": None
                 },
                 "readings": {
                     "on_yomi_classified": {
@@ -104,7 +108,11 @@ def convert_csv_to_normalized_json(onyomi_path: str, kunyomi_path: str, json_pat
                 "historical_etymology": {
                     "historical_glyph": kanji,
                     "is_bridge_resolved": False,
-                    "classification": "Unknown"
+                    "classification": "Unknown",
+                    "traditional_readings": {
+                        "mandarin": None,
+                        "hangul": None
+                    }
                 },
                 "exemplars": {
                     "general": [],

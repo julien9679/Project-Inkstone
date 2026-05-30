@@ -53,6 +53,13 @@ def generate_kyujitai_variants(dictionary):
             kyujitai_entry["components"] = etym.get("traditional_components", [historical_glyph])
             kyujitai_entry["component_definitions"] = etym.get("traditional_component_definitions", {})
             
+            # Pivot the top-level cross-lingual readings block to the traditional data streams
+            trad_readings = etym.get("traditional_readings", {})
+            kyujitai_entry["pan_cjk_readings"] = {
+                "mandarin": trad_readings.get("mandarin"),
+                "hangul": trad_readings.get("hangul")
+            }
+            
             # Note: traditional_radical and radical_etymology are already safely nested 
             # inside historical_etymology via deepcopy, which data_engine.py natively targets.
             
@@ -70,9 +77,16 @@ def generate_kyujitai_variants(dictionary):
                 new_header = f"Kanji character: {historical_glyph} (Kyūjitai Variant)"
                 
                 if old_payload.startswith(old_header):
-                    kyujitai_entry["rag_payload"] = old_payload.replace(old_header, new_header, 1)
+                    payload = old_payload.replace(old_header, new_header, 1)
                 else:
-                    kyujitai_entry["rag_payload"] = old_payload.replace("Kanji character:", f"Kanji character: {historical_glyph} | Ex-", 1)
+                    payload = old_payload.replace("Kanji character:", f"Kanji character: {historical_glyph} | Ex-", 1)
+                
+                # Replace inherited modern readings line with the authentic ancestral data
+                old_readings_line = f"Cross-Lingual Pan-CJK Readings - Mandarin: {entry['pan_cjk_readings']['mandarin'] or 'None'} | Hangul: {entry['pan_cjk_readings']['hangul'] or 'None'}"
+                new_readings_line = f"Cross-Lingual Pan-CJK Readings - Mandarin: {trad_readings.get('mandarin') or 'None'} | Hangul: {trad_readings.get('hangul') or 'None'}"
+                payload = payload.replace(old_readings_line, new_readings_line)
+                
+                kyujitai_entry["rag_payload"] = payload
             
             extended_entries.append(kyujitai_entry)
             

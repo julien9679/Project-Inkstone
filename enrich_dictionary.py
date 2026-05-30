@@ -35,22 +35,33 @@ def load_hanzi_etymology():
 def load_curated_lexicons():
     print("[*] Compiling curated open-source linguistic data streams...")
     component_meanings = {}
+    unihan_readings = {}
 
     if os.path.exists(UNIHAN_READINGS_PATH):
-        print(" -> Ingesting Unihan kDefinition anchors...")
+        print(" -> Ingesting Unihan definitions and readings in a single pass...")
         with open(UNIHAN_READINGS_PATH, "r", encoding="utf-8") as f:
             for line in f:
                 if line.startswith("#") or not line.strip():
                     continue
                 parts = line.split("\t")
-                if len(parts) >= 3 and parts[1] == "kDefinition":
+                if len(parts) >= 3:
                     codepoint = parts[0].strip()
-                    definition = parts[2].strip()
-                    try:
-                        char_code = int(codepoint.replace("U+", ""), 16)
-                        component_meanings[chr(char_code)] = definition
-                    except ValueError:
-                        continue
+                    field = parts[1].strip()
+                    value = parts[2].strip()
+                    
+                    if field in ("kDefinition", "kMandarin", "kHangul"):
+                        try:
+                            char_code = int(codepoint.replace("U+", ""), 16)
+                            char = chr(char_code)
+                            
+                            if field == "kDefinition":
+                                component_meanings[char] = value
+                            else:
+                                if char not in unihan_readings:
+                                    unihan_readings[char] = {"kMandarin": None, "kHangul": None}
+                                unihan_readings[char][field] = value
+                        except ValueError:
+                            continue
 
     kanjidic_meta = {}
     if os.path.exists(KANJIDIC2_XML_PATH):
@@ -168,7 +179,7 @@ def load_curated_lexicons():
         except Exception as e:
             print(f"[!] Error parsing Kanjidic2: {e}")
 
-    return component_meanings, kanjidic_meta
+    return component_meanings, kanjidic_meta, unihan_readings
 
 def load_kanjivg_components():
     print(" -> Parsing kanjivg.xml hierarchical component maps...")
@@ -232,7 +243,7 @@ def enrich_pipeline():
     with open(KANJI_DICT_PATH, "r", encoding="utf-8") as f:
         dictionary = json.load(f)
 
-    master_lexicon, kanjidic_meta = load_curated_lexicons()
+    master_lexicon, kanjidic_meta, unihan_readings = load_curated_lexicons()
     hanzi_etym_db = load_hanzi_etymology()
     kanjivg_map = load_kanjivg_components()
 
@@ -250,6 +261,12 @@ def enrich_pipeline():
         if kanji in kanjivg_map:
             entry["components"] = kanjivg_map[kanji]
         
+        # Populate top-level cross-lingual block for modern characters
+        entry["pan_cjk_readings"] = {
+            "mandarin": unihan_readings.get(kanji, {}).get("kMandarin"),
+            "hangul": unihan_readings.get(kanji, {}).get("kHangul")
+        }
+        
         entry["historical_etymology"] = {
             "classification": "Phono-Semantic Compound (形声)",
             "semantic_anchor": "Unknown",
@@ -260,6 +277,10 @@ def enrich_pipeline():
             "traditional_radical": "Unknown",
             "radical_etymology": "Unknown",
             "traditional_component_definitions": {},
+            "traditional_readings": {
+                "mandarin": unihan_readings.get(kanji, {}).get("kMandarin"),
+                "hangul": unihan_readings.get(kanji, {}).get("kHangul")
+            },
             "structural_evolution_note": f"The character '{kanji}' preserves its historical structural layout, or no ancestral visual variants are mapped.",
             "component_discrepancy_warning": "None. Modern layout components align directly with ancestral etymology."
         }
@@ -293,6 +314,12 @@ def enrich_pipeline():
                     lookup_target = meta["kyujitai"]
                     is_bridged = True
                 
+                # Map ancestral readings into the historical block based on variant resolution
+                entry["historical_etymology"]["traditional_readings"] = {
+                    "mandarin": unihan_readings.get(lookup_target, {}).get("kMandarin"),
+                    "hangul": unihan_readings.get(lookup_target, {}).get("kHangul")
+                }
+
                 if lookup_target in hanzi_etym_db:
                     hanzi_node = hanzi_etym_db[lookup_target]
                     etym_block = hanzi_node.get("etymology", {}) or {}
@@ -351,7 +378,7 @@ def enrich_pipeline():
                         f"CRITICAL: The modern character '{kanji}' does NOT visually contain the historical components "
                         f"{list(set(trad_comps) - set(modern_comps))}. Do not confuse these ancestral elements with the "
                         f"modern character's layout. They exist solely inside the historical root '{lookup_target}'."
-                    )
+                        )
                 elif is_bridged:
                     entry["historical_etymology"]["structural_evolution_note"] = (
                         f"The character '{kanji}' matches the traditional root '{lookup_target}', "
@@ -364,6 +391,15 @@ def enrich_pipeline():
             meaning = master_lexicon.get(comp, "Structural graphic component / primitive shape")
             component_definitions[comp] = meaning
         entry["component_definitions"] = component_definitions
+        
+        # Safely append cross-lingual regularities to the RAG text stream payload
+        if "rag_payload" not in entry or not isinstance(entry["rag_payload"], str):
+            entry["rag_payload"] = f"Kanji character: {kanji}"
+            
+        m_read = entry["pan_cjk_readings"]["mandarin"] or "None"
+        h_read = entry["pan_cjk_readings"]["hangul"] or "None"
+        entry["rag_payload"] += f"\nCross-Lingual Pan-CJK Readings - Mandarin: {m_read} | Hangul: {h_read}"
+        
         enriched_count += 1
 
     with open(OUTPUT_DICT_PATH, "w", encoding="utf-8") as f:
