@@ -7,6 +7,7 @@ files_to_bundle = [
     "instructions.txt",
     "config.py",
     "prompts.py",
+    "data_engine.py",
     "context_builder.py",
     "search_engine.py",
     "lexicon_parsers.py",
@@ -30,6 +31,9 @@ def main():
             "MAINTAIN ALL IMPORTS AND SEPARATIONS EXACTLY AS SHOWN BELOW.\n\n"
         )
         
+        # Safely construct markdown code fences dynamically to avoid rendering issues
+        md_fence = "`" * 3
+        
         for fname in files_to_bundle:
             if os.path.exists(fname):
                 out.write(f"=========================================\n")
@@ -37,12 +41,12 @@ def main():
                 out.write(f"=========================================\n")
                 
                 lang_tag = "python" if fname.endswith(".py") else ""
-                out.write(f"```{lang_tag}\n")
+                out.write(f"{md_fence}{lang_tag}\n")
                 
                 with open(fname, "r", encoding="utf-8") as f:
                     out.write(f.read())
                     
-                out.write("\n```\n\n")
+                out.write(f"\n{md_fence}\n\n")
             else:
                 out.write(f"[!] SYSTEM WARNING: File '{fname}' was expected but not found in the root workspace.\n\n")
                 
