@@ -4,12 +4,22 @@ kanji_dictionary.json
 jukugo_map.json
 kanji_index.pt
 
-# Downloaded resources (regenerate via download_meta_resources.py)
+# Downloaded resources (regenerate via download_assets.py)
 kanjidic2.xml
 kanjivg.xml
 dictionary.txt
 Unihan_Readings.txt
 Unihan_IRGSources.txt
+Unihan_Variants.txt
+
+# Generated pipeline data (regenerate via init_master.py → enrich_dictionary.py → build_assets.py → build_index.py)
+master_dictionary.json
+enriched_master_dictionary.json
+final_runtime_dictionary.json
+runtime_index.pt
+
+# Bundle artifact (regenerate via bundle_codebase.py)
+project_inkstone_context.txt
 
 # Session artifacts
 session-ses_*.md

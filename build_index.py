@@ -1,11 +1,16 @@
 # build_index.py
 import json
+import os
 import torch
 import torch.nn.functional as F
 from transformers import AutoTokenizer, AutoModel
 
+# --- Configuration ---
 MODEL_ID = "intfloat/multilingual-e5-base"
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
+INPUT_PAYLOAD_PATH = "final_runtime_dictionary.json"  # Agnostic, fully compiled input
+OUTPUT_INDEX_PATH = "runtime_index.pt"                # Unified binary vector index store
 
 def mean_pooling(model_output, attention_mask):
     token_embeddings = model_output[0]
@@ -13,7 +18,7 @@ def mean_pooling(model_output, attention_mask):
     return torch.sum(token_embeddings * input_mask_expanded, 1) / torch.clamp(input_mask_expanded.sum(1), min=1e-9)
 
 def get_embedding(text: str, tokenizer, model):
-    # E5 models are trained to expect the 'passage: ' instruction prefix for indexed blocks
+    # Multilingual-E5 models require the 'passage: ' instruction prefix for dense indexing blocks
     payload = f"passage: {text}"
     encoded = tokenizer(payload, padding=True, truncation=True, return_tensors='pt').to(DEVICE)
     with torch.no_grad():
@@ -22,87 +27,91 @@ def get_embedding(text: str, tokenizer, model):
     return F.normalize(vector, p=2, dim=1)
 
 def main():
-    print("Loading raw data from kanji_dictionary.json...")
-    with open("kanji_dictionary.json", "r", encoding="utf-8") as f:
-        kanji_data = json.load(f)
+    if not os.path.exists(INPUT_PAYLOAD_PATH):
+        raise FileNotFoundError(f"[!] Target asset '{INPUT_PAYLOAD_PATH}' missing. Run build_assets.py first.")
+
+    print(f"Loading agnostic source data from {INPUT_PAYLOAD_PATH}...")
+    with open(INPUT_PAYLOAD_PATH, "r", encoding="utf-8") as f:
+        payload_data = json.load(f)
 
     print(f"Loading encoder '{MODEL_ID}' onto {DEVICE}...")
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
     model = AutoModel.from_pretrained(MODEL_ID).to(DEVICE)
     model.eval()
 
-    print(f"Encoding {len(kanji_data)} Kanji records using pre-built RAG payloads...")
+    print(f"Encoding {len(payload_data)} character assets into unified vector space...")
     vectors = []
     
-    for i, entry in enumerate(kanji_data):
-        if not isinstance(entry, dict) or "kanji" not in entry:
+    for i, entry in enumerate(payload_data):
+        if not isinstance(entry, dict) or "character" not in entry:
             continue
             
-        text_to_encode = entry.get("rag_payload")
+        glyph = entry.get("character")
+        trad_root = entry.get("traditional_root", glyph)
+        meta = entry.get("metadata", {}) or {}
+        etym = entry.get("historical_etymology", {}) or {}
+        comp_defs = entry.get("component_definitions", {}) or {}
+        components = entry.get("components", []) or []
         
-        # --- ENRICHED FALLBACK SAFETY NET: Align with the nested schema layout ---
-        if not text_to_encode:
-            kanji = entry.get("kanji", "Unknown")
-            
-            # Capture core meanings
-            meanings_raw = entry.get("meanings", [])
-            meanings_str = ", ".join(meanings_raw) if isinstance(meanings_raw, list) else str(meanings_raw)
-            
-            # Unpack readings safely
-            readings = entry.get("readings", {}) or {}
-            on_classified = readings.get("on_yomi_classified", {}) or {}
-            kun_readings = readings.get("kun_yomi", []) or []
-            
-            go_on = on_classified.get("go_on") or "None documented"
-            kan_on = on_classified.get("kan_on") or "None documented"
-            to_on = on_classified.get("to_on") or "None documented"
-            kun_str = ", ".join(kun_readings) if isinstance(kun_readings, list) else str(kun_readings)
-            
-            # Gather structural parts
-            components = entry.get("components", []) or []
-            comp_defs = entry.get("component_definitions", {}) or {}
-            comp_str = ", ".join([f"{c} ({comp_defs.get(c, 'component')})" for c in components]) if components else "None"
-            
-            # Incorporate deep historical primitives
-            etym = entry.get("historical_etymology", {}) or {}
-            classification = etym.get("classification", "Unknown")
-            hist_glyph = etym.get("historical_glyph", kanji)
-            trad_rad = etym.get("traditional_radical", "Unknown")
-            
-            # Generate highly descriptive, dense text representation for vector indexing
-            text_to_encode = (
-                f"Kanji character: {kanji}\n"
-                f"Core Meanings: {meanings_str}\n"
-                f"Sino-Japanese Phonology (On'yomi):\n"
-                f"- Go-on (Wu reading): {go_on}\n"
-                f"- Kan-on (Han reading): {kan_on}\n"
-                f"- Tō-on (Tang reading): {to_on}\n"
-                f"Native Japanese Vocabulary (Kun'yomi):\n"
-                f"- Readings: {kun_str}\n"
-                f"Modern Component Layout: {comp_str}\n"
-                f"Etymological Profile: {classification} Class | Traditional Root Branch: {hist_glyph} (Radical: {trad_rad})"
-            )
-            entry["rag_payload"] = text_to_encode
+        # Format modern component layout string
+        comp_str = ", ".join([f"{c} ({comp_defs.get(c, 'primitive')})" for c in components]) if components else "None"
+        
+        # Extract deep regional branch profiles safely
+        branches = entry.get("regional_branches", {}) or {}
+        ja_branch = branches.get("japanese_shinjitai", {}) or {}
+        zh_branch = branches.get("simplified_chinese", {}) or {}
+        
+        ja_readings = entry.get("readings", {}) or {}
+        on_classified = ja_readings.get("on_yomi_classified", {}) or {}
+        kun_readings = ja_readings.get("kun_yomi", []) or []
+        
+        go_on = on_classified.get("go_on") or "None documented"
+        kan_on = on_classified.get("kan_on") or "None documented"
+        to_on = on_classified.get("to_on") or "None documented"
+        kun_str = ", ".join(kun_readings) if isinstance(kun_readings, list) else str(kun_readings)
+        pinyin_str = ", ".join(zh_branch.get("pinyin", [])) if zh_branch.get("pinyin") else "None"
 
-        # Pass the unified text layout directly into the vector space encoder
+        # Explicitly build the high-density chunk to capture historical drift and structural deviations
+        text_to_encode = (
+            f"GLYPH NODE: {glyph}\n"
+            f"Traditional Root Anchor: {trad_root}\n"
+            f"Is Historical Clone/Variant: {entry.get('is_historical_clone', False)}\n"
+            f"JLPT Level: {meta.get('jlpt_level', 'N/A')} | Stroke Count: {meta.get('stroke_count', 'N/A')}\n"
+            f"Mainland Mandarin Phonology (Pinyin): {pinyin_str}\n"
+            f"Sino-Japanese Phonology (On'yomi):\n"
+            f"  - Go-on (Wu reading lineage): {go_on}\n"
+            f"  - Kan-on (Han reading lineage): {kan_on}\n"
+            f"  - Tō-on (Tang reading lineage): {to_on}\n"
+            f"Native Japanese Vocabulary (Kun'yomi): {kun_str if kun_str else 'None'}\n"
+            f"Modern Layout Components: {comp_str}\n"
+            f"Etymological Classification: {etym.get('classification', 'Unknown')}\n"
+            f"Structural Evolution Notes: {etym.get('structural_evolution_note', '')}\n"
+            f"Visual Discrepancy Warnings: {etym.get('component_discrepancy_warning', 'None')}"
+        )
+        
+        # Store back into the record array for downstream serialization compliance
+        entry["rag_payload"] = text_to_encode
+
+        # Pass directly into the local CUDA device tensor space
         vec = get_embedding(text_to_encode, tokenizer, model)
         vectors.append(vec)
         
-        if (i + 1) % 500 == 0 or (i + 1) == len(kanji_data):
-            print(f" -> Processed {i + 1}/{len(kanji_data)} records")
+        if (i + 1) % 500 == 0 or (i + 1) == len(payload_data):
+            print(f" -> Processed {i + 1}/{len(payload_data)} records")
 
-    # Combine individual vectors into a single matrix
+    # Combine individual vector tensors into a contiguous 2D tensor matrix
     vector_matrix = torch.cat(vectors, dim=0)
 
-    # Package the matrix and metadata cleanly together
+    # Compile the binary weights along with the precise dictionary map models
     index_payload = {
         "vector_matrix": vector_matrix.cpu(), 
-        "metadata": kanji_data
+        "metadata": payload_data
     }
 
-    print("Saving binary index to 'kanji_index.pt'...")
-    torch.save(index_payload, "kanji_index.pt")
-    print("Success! Offline compilation complete. Vector space reflects both On'yomi and Kun'yomi partitions.")
+    print(f"Saving compiled binary matrix index to '{OUTPUT_INDEX_PATH}'...")
+    torch.save(index_payload, OUTPUT_INDEX_PATH)
+    print("Success! Offline semantic vector compilation complete.")
+
 
 if __name__ == "__main__":
     main()

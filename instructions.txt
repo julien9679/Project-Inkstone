@@ -10,7 +10,7 @@ python3 download_assets.py
 Create dictionary:
 
 2
-python3 convert_kanji.py
+python3 init_master.py
 
 3
 python3 enrich_dictionary.py

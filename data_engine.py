@@ -7,7 +7,13 @@ class InkstoneDataEngine:
         with open(dict_path, "r", encoding="utf-8") as f:
             joyo_list = json.load(f)
         
-        self.dictionary = {entry["kanji"]: entry for entry in joyo_list}
+        # Aligned explicitly with the unified "character" layout structure
+        self.dictionary = {}
+        for entry in joyo_list:
+            key = entry.get("character") or entry.get("traditional_root")
+            if key:
+                self.dictionary[key] = entry
+                
         self.character_map = self.dictionary
         self.valid_characters = set(self.dictionary.keys())
 

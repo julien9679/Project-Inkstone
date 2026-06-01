@@ -1,117 +1,124 @@
-# tutor_system_hf.py
-from transformers import TextStreamer
+#!/usr/bin/env python3
+import json
+import os
+import re
 import torch
+from transformers import TextStreamer
 
-from config import initialize_environment
-from data_engine import InkstoneDataEngine
-from prompts import SYSTEM_PROMPT
-from context_builder import compile_llm_context_matrix
+import config
+import prompts
+from search_engine import InkstoneQueryEngine
+from data_engine import InkstoneDataEngine               # Re-imported data engine
+from context_builder import compile_llm_context_matrix  # Context schema processor
 
-
-def run_pipeline():
-    # Initialize decoupled infrastructure
-    tokenizer, model, device = initialize_environment()
-    engine = InkstoneDataEngine()
-    streamer = TextStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
-    
-    # Aggressively harvest all vocabulary control/special tokens to stop trailing ghost loops
-    eos_token_ids = {tokenizer.eos_token_id}
-    if hasattr(tokenizer, "all_special_ids") and tokenizer.all_special_ids:
-        eos_token_ids.update(tokenizer.all_special_ids)
-    final_eos_ids = list(filter(lambda x: x is not None, eos_token_ids))
-
-    print(f"\n[Project Inkstone] Decoupled Multi-Lingual Sandbox Active.")
-    
-    while True:
-        query = input("\nAsk Project Inkstone a question: ").strip()
-        if query.lower() == 'exit':
-            break
-        if not query:
-            continue
+class InkstoneHybridTutor:
+    def __init__(self):
+        self.db_path = config.FINAL_RUNTIME_DICTIONARY
+        if not os.path.exists(self.db_path) and os.path.exists("enriched_master_dictionary.json"):
+            self.db_path = "enriched_master_dictionary.json"
             
-        # === PHASE 1: CONTIGUOUS TOKEN SEGMENTATION (GREEDY MATCHER) ===
-        detected_tokens = []
-        current_token = []
+        # Instantiate the Data Engine explicitly
+        self.data_engine = InkstoneDataEngine(dict_path=self.db_path)
+        self.vector_search_engine = InkstoneQueryEngine()
         
-        for char in query:
-            if char in engine.valid_characters:
-                current_token.append(char)
-            else:
-                if current_token:
-                    detected_tokens.append("".join(current_token))
-                    current_token = []
-        if current_token:
-            detected_tokens.append("".join(current_token))
-            
-        if not detected_tokens:
-            print("[*] No matching CJK baseline characters or compounds detected in current lexicon layer.")
-            continue
-            
-        # Select the primary target token isolated by the scanner
-        target_token = detected_tokens[0]
+        self.tokenizer, self.model, self.device = config.initialize_environment()
+        self.streamer = TextStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)
         
-        # Telemetry to verify extraction integrity
-        if len(target_token) > 1:
-            print(f"[*] Jukugo Compound Isolated: '{target_token}' (Length: {len(target_token)})")
-            # TEMPORARY PHASE 1 FALLBACK: Route to the first character of the compound 
-            # until Phase 2 & 3 data integration blocks are mounted.
-            target_chars = list(target_token)
+        eos_token_ids = {self.tokenizer.eos_token_id}
+        if hasattr(self.tokenizer, "all_special_ids") and self.tokenizer.all_special_ids:
+            eos_token_ids.update(self.tokenizer.all_special_ids)
+        self.final_eos_ids = list(filter(lambda x: x is not None, eos_token_ids))
+
+    def extract_cjk_characters(self, text: str) -> list:
+        cjk_pattern = re.compile(r'[\u4e00-\u9fff]')
+        return cjk_pattern.findall(text)
+
+    def execute_inference(self, context_payload: str, raw_query: str):
+        messages = [
+            {"role": "system", "content": prompts.SYSTEM_PROMPT},
+            {
+                "role": "user", 
+                "content": f"CONTEXT MATRIX:\n{context_payload}\n\nUSER ORIGINAL QUERY: {raw_query}"
+            }
+        ]
+        
+        formatted_prompt = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        inputs = self.tokenizer([formatted_prompt], return_tensors="pt").to(self.device)
+        
+        with torch.no_grad():
+            self.model.generate(
+                **inputs,
+                streamer=self.streamer,
+                max_new_tokens=1024,
+                do_sample=True,
+                temperature=0.1,
+                top_p=0.9,
+                eos_token_id=self.final_eos_ids,
+                pad_token_id=self.tokenizer.pad_token_id if self.tokenizer.pad_token_id is not None else self.tokenizer.eos_token_id
+            )
+
+    def route_query(self, user_input: str):
+        target_chars = self.extract_cjk_characters(user_input)
+        
+        # --- PATH A: DATA ENGINE INTEGRATED CHARACTER ROUTING ---
+        if target_chars:
+            print(f"[*] Literal CJK string pattern matched. Targets: {', '.join(target_chars)}")
+            print("=" * 70)
+            
+            for char in target_chars:
+                # Retrieve the cleanly separated payload block structure from data_engine
+                payload = self.data_engine.retrieve_character_payload(char)
+                if not payload:
+                    print(f"\n[!] Character '{char}' does not exist in localized data engine mapping indices.")
+                    continue
+                
+                resolved_root = payload.get("historical_glyph", char)
+                print(f"\n[Data Engine Lookups Pass: {char} -> Resolved Root: {resolved_root}]")
+                print("-" * 70)
+                
+                # Formulate structural context using the structured schema matrix builder
+                context_payload = compile_llm_context_matrix(payload)
+                self.execute_inference(context_payload, user_input)
+                print("\n" + "=" * 70)
+                
+        # --- PATH B: DENSE SEMANTIC VECTOR RETRIEVAL (TRUE RAG) ---
         else:
-            target_chars = [target_token]
+            print(f"[*] No literal ideographs found. Executing dense matrix cosine similarity search...")
+            print("=" * 70)
             
-        # Loop over target characters (will be 1 for single kanji, or sequential for compound blocks)
-        for target_char in target_chars:
+            search_hits = self.vector_search_engine.search(user_input, top_k=3)
+            if not search_hits:
+                print("[!] Dense vector workspace returned zero similarity anchors.")
+                return
+                
+            print(f"[+] Dense matrix match resolved. Injection candidates pooled: {[hit['glyph'] for hit in search_hits]}")
+            print(f"[Running Conceptual Streaming Pass for query: \"{user_input}\"]")
+            print("-" * 70)
             
-            # 1. Fetch decoupled structural raw database payload
-            payload = engine.retrieve_character_payload(target_char)
-            
-            # 2. Extract terminal telemetry directly from the structured payload
-            variant_status = ""
-            if payload and payload["is_bridge_resolved"]:
-                if payload["is_shinjitai"]:
-                    variant_status = f" [Kyūjitai Variant Matched -> Root: {payload['historical_glyph']}]"
-                else:
-                    variant_status = f" [Shinjitai Core -> Etymology Bridged]"
-            
-            print(f"\n--- INKSTONE CORE RESPONSES FOR [{target_char}]{variant_status} ---")
-            
-            # 3. Construct the clean text-driven matrix representation via dedicated builder
-            context_matrix = compile_llm_context_matrix(payload)
-            
-            messages = [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {
-                    "role": "user", 
-                    "content": (
-                        f"CONTEXT MATRIX:\n{context_matrix}\n\n"
-                        f"USER ORIGINAL QUERY: {query}\n\n"
-                        f"[STRICT LINGUISTIC CONSTRAINT]: You are acting as a Japanese Kanji expert. "
-                        f"Describe character classifications using clean English academic terms (e.g., 'Phono-Semantic Compound'). "
-                        f"Completely omit Chinese-specific bracketed labels such as '(形声)' or '（形声）' from your entire analysis."
-                    )
-                }
-            ]
-            
-            formatted_prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-            inputs = tokenizer([formatted_prompt], return_tensors="pt").to(device)
-            
-            with torch.no_grad():
-                _ = model.generate(
-                    **inputs,
-                    streamer=streamer,
-                    max_new_tokens=768,
-                    do_sample=True,
-                    temperature=0.1,
-                    top_p=0.9,
-                    eos_token_id=final_eos_ids,
-                    pad_token_id=tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
+            compiled_chunks = []
+            for hit in search_hits:
+                compiled_chunks.append(
+                    f"Match Score: {hit['score']:.4f} | Character Node: {hit['glyph']} (Root: {hit['traditional_root']})\n"
+                    f"Payload Segment:\n{hit['rag_context_chunk']}\n"
+                    f"{'-'*30}"
                 )
-            print("\n" + "-"*50)
+            
+            context_payload = "\n".join(compiled_chunks)
+            self.execute_inference(context_payload, user_input)
+            print("\n" + "=" * 70)
 
 
 if __name__ == "__main__":
-    try:
-        run_pipeline()
-    except Exception as e:
-        print(f"\n[Fatal System Error] Execution halted: {e}")
+    tutor_system = InkstoneHybridTutor()
+    
+    while True:
+        try:
+            user_query = input("\nAsk Project Inkstone a question (or type 'exit'): ").strip()
+            if user_query.lower() == 'exit':
+                break
+            if not user_query:
+                continue
+            tutor_system.route_query(user_query)
+        except KeyboardInterrupt:
+            break
 

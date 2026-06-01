@@ -18,7 +18,8 @@ RESOURCES = {
 }
 
 UNIHAN_ZIP_URL = "https://www.unicode.org/Public/15.1.0/ucd/Unihan.zip"
-UNIHAN_FILES = ["Unihan_Readings.txt", "Unihan_IRGSources.txt"]
+# Added Unihan_Variants.txt to capture cross-regional simplification paths cleanly
+UNIHAN_FILES = ["Unihan_Readings.txt", "Unihan_IRGSources.txt", "Unihan_Variants.txt"]
 
 
 def download_file(url, destination):
