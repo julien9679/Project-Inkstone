@@ -3,6 +3,8 @@ import csv
 import json
 import os
 
+from overrides import apply_overrides
+
 # --- Input Assets ---
 UNIHAN_VARIANTS_PATH = "Unihan_Variants.txt"
 UNIHAN_READINGS_PATH = "Unihan_Readings.txt"
@@ -18,32 +20,32 @@ def parse_unihan_properties() -> dict:
     unihan_registry = {}
     targets = [UNIHAN_VARIANTS_PATH, UNIHAN_READINGS_PATH]
     print("[*] Ingesting raw Unihan structural mapping and phonology streams...")
-    
+
     for path in targets:
         if not os.path.exists(path):
             print(f"    [!] Warning: Asset '{path}' missing.")
             continue
-            
+
         with open(path, mode='r', encoding='utf-8') as f:
             for line in f:
                 if line.startswith("#") or not line.strip():
                     continue
-                
+
                 parts = line.strip().split("\t")
                 if len(parts) >= 3:
                     hex_str = parts[0]
                     prop_name = parts[1]
                     prop_value = parts[2]
-                    
+
                     try:
                         char = chr(int(hex_str[2:], 16))
                     except ValueError:
                         continue
-                        
+
                     if char not in unihan_registry:
                         unihan_registry[char] = {}
                     unihan_registry[char][prop_name] = prop_value
-                    
+
     return unihan_registry
 
 
@@ -65,10 +67,10 @@ def unicode_hex_to_chars(hex_space_string: str) -> list:
 def initialize_master_topology():
     print("[*] Initializing Project Inkstone Core Master Ingestion Topology...")
     unihan_lookup = parse_unihan_properties()
-    
+
     # 1. PARSE JŌYŌ CSV REFERENCE REGISTRIES
     joyo_registry = {}
-    
+
     if os.path.exists(ONYOMI_CSV_PATH):
         with open(ONYOMI_CSV_PATH, mode='r', encoding='utf-8') as f:
             reader = csv.reader(f)
@@ -79,9 +81,9 @@ def initialize_master_topology():
                     glyph = row[0].strip()
                     joyo_registry[glyph] = {
                         "on_yomi": {
-                            "go_on": row[1].strip() if len(row) > 1 and row[1].strip() else None,
-                            "kan_on": row[2].strip() if len(row) > 2 and row[2].strip() else None,
-                            "to_on": row[3].strip() if len(row) > 3 and row[3].strip() else None,
+                            "go_on":    row[1].strip() if len(row) > 1 and row[1].strip() else None,
+                            "kan_on":   row[2].strip() if len(row) > 2 and row[2].strip() else None,
+                            "to_on":    row[3].strip() if len(row) > 3 and row[3].strip() else None,
                             "kanyo_on": row[4].strip() if len(row) > 4 and row[4].strip() else None,
                         },
                         "kun_yomi": []
@@ -123,8 +125,8 @@ def initialize_master_topology():
     # 3. BUILD HYBRID VARIANT-TO-ROOT RESOLUTION MAP
     variant_to_root_map = {}
     all_source_glyphs = dict_characters.union(set(joyo_registry.keys()))
-    
-    # Priority Pass 1: Inbound Explicit Traditional Links (Bottom-Up check for entries like 気 -> 氣)
+
+    # Priority Pass 1: Inbound Explicit Traditional Links (e.g. 気 -> 氣)
     for glyph in all_source_glyphs:
         glyph_props = unihan_lookup.get(glyph, {})
         trad_str = glyph_props.get("kTraditionalVariant")
@@ -148,6 +150,11 @@ def initialize_master_topology():
                 if glyph in variant_to_root_map:
                     break
 
+    # Static override injection: fills gaps where kTraditionalVariant is absent
+    # or incorrect for known Tōyō/Shinjitai pairs. Applied here so overrides
+    # participate in Priority Pass 3 self-anchoring and Pass 4 extension below.
+    variant_to_root_map = apply_overrides(variant_to_root_map, dict_characters)
+
     # Priority Pass 3: Self-Anchoring Baseline Roots
     for root in dict_characters:
         if root not in variant_to_root_map:
@@ -168,14 +175,14 @@ def initialize_master_topology():
         if root not in master_registry and root in dict_characters:
             root_hex = f"U+{ord(root):04X}"
             root_props = unihan_lookup.get(root, {})
-            
+
             simp_hex_str = root_props.get("kSimplifiedVariant")
             simplified_chars = unicode_hex_to_chars(simp_hex_str) if simp_hex_str else []
             simplified_chinese_glyph = simplified_chars[0] if simplified_chars else None
-            
+
             mandarin_str = root_props.get("kMandarin")
             pinyin_list = [p.strip() for p in mandarin_str.split()] if mandarin_str else []
-            
+
             master_registry[root] = {
                 "traditional_root": root,
                 "unicode_hex": root_hex,
@@ -202,7 +209,7 @@ def initialize_master_topology():
     print("[*] Overlaying Japanese Shinjitai branches onto resolved traditional roots...")
     for joyo_glyph, datasets in joyo_registry.items():
         root = variant_to_root_map.get(joyo_glyph)
-        
+
         if not root or root not in master_registry:
             root = joyo_glyph
             if root not in master_registry:
@@ -210,7 +217,7 @@ def initialize_master_topology():
                 root_props = unihan_lookup.get(root, {})
                 mandarin_str = root_props.get("kMandarin")
                 pinyin_list = [p.strip() for p in mandarin_str.split()] if mandarin_str else []
-                
+
                 master_registry[root] = {
                     "traditional_root": root,
                     "unicode_hex": root_hex,
@@ -237,7 +244,7 @@ def initialize_master_topology():
 
     master_dictionary_output = list(master_registry.values())
     print(f"\n[+] Success! Instantiated {len(master_dictionary_output)} master records anchored by traditional rules.")
-    
+
     with open(MASTER_DICT_PATH, mode='w', encoding='utf-8') as f:
         json.dump(master_dictionary_output, f, ensure_ascii=False, indent=2)
 
