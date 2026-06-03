@@ -13,19 +13,23 @@ from context_builder import compile_llm_context_matrix
 
 
 # ---------------------------------------------------------------------------
-# Language detection triggers
-# Korean triggers will be added here in Phase 2.
+# Language detection trigger sets
 # ---------------------------------------------------------------------------
 
 _ZH_TRIGGERS = {
-    # English
     'chinese', 'mandarin', 'cantonese', 'sinitic',
-    # French
     'chinois', 'mandarine', 'cantonais',
-    # Chinese script
     '中文', '普通话', '普通話', '汉语', '漢語', '廣東話', '粤语', '粵語',
-    # Explicit flags
     '/zh', 'zh:',
+}
+
+_JA_TRIGGERS = {
+    'japanese', 'kanji', 'kana', 'hiragana', 'katakana',
+    'jlpt', 'joyo', 'jōyō', 'onyomi', 'kunyomi',
+    "on'yomi", "kun'yomi", 'shinjitai', 'kyujitai',
+    'japonais', 'japonaise',
+    '日本語', '漢字', '仮名', '平仮名', '片仮名',
+    '/ja', 'ja:',
 }
 
 
@@ -48,37 +52,39 @@ class InkstoneHybridTutor:
 
     # -----------------------------------------------------------------------
 
-    def detect_language(self, text: str) -> str:
+    def detect_language(self, text: str) -> list:
         """
-        Keyword-based language detection for routing to the correct prompt
-        and context builder path.
+        Returns the list of language profiles to generate for this query.
 
-        Default is Japanese ('ja'). Chinese ('zh') is triggered by any of the
-        _ZH_TRIGGERS appearing anywhere in the query (case-insensitive for ASCII).
+        Explicit Chinese trigger(s) only  → ['zh']
+        Explicit Japanese trigger(s) only → ['ja']
+        Both explicit                     → ['ja', 'zh']
+        Neither (natural open question)   → ['ja', 'zh']  ← maximum information
+
+        Korean ('ko') will be added here in Phase 2.
 
         Examples:
-            "tell me about 話 in Chinese"  → 'zh'
-            "parle-moi de 話 en chinois"   → 'zh'
-            "tell me about 話"             → 'ja'
-            "話 /zh"                       → 'zh'
-
-        Korean routing ('ko') will be wired in Phase 2.
+            "tell me about 話"              → ['ja', 'zh']
+            "tell me about 話 in Chinese"   → ['zh']
+            "tell me about 話 in Japanese"  → ['ja']
+            "what kanji is this"            → ['ja']
+            "compare Japanese and Chinese"  → ['ja', 'zh']
         """
         text_lower = text.lower()
-        if any(trigger in text_lower for trigger in _ZH_TRIGGERS):
-            return 'zh'
-        return 'ja'
+        has_zh = any(t in text_lower for t in _ZH_TRIGGERS)
+        has_ja = any(t in text_lower for t in _JA_TRIGGERS)
+
+        if has_zh and not has_ja:
+            return ['zh']
+        if has_ja and not has_zh:
+            return ['ja']
+        # Both triggered (comparison query) or neither (open question) → full profile
+        return ['ja', 'zh']
 
     def extract_cjk_characters(self, text: str) -> list:
-        cjk_pattern = re.compile(r'[\u4e00-\u9fff]')
-        return cjk_pattern.findall(text)
+        return re.compile(r'[\u4e00-\u9fff]').findall(text)
 
     def execute_inference(self, context_payload: str, raw_query: str, system_prompt: str = None):
-        """
-        Runs a single inference pass.
-        system_prompt defaults to the Japanese SYSTEM_PROMPT when not supplied,
-        preserving backward compatibility for Path B (semantic search).
-        """
         if system_prompt is None:
             system_prompt = prompts.SYSTEM_PROMPT
 
@@ -99,9 +105,9 @@ class InkstoneHybridTutor:
             self.model.generate(
                 **inputs,
                 streamer=self.streamer,
-                max_new_tokens=1024,
+                max_new_tokens=1200,
                 do_sample=True,
-                temperature=0.1,
+                temperature=0.35,
                 top_p=0.9,
                 eos_token_id=self.final_eos_ids,
                 pad_token_id=(
@@ -113,32 +119,43 @@ class InkstoneHybridTutor:
 
     def route_query(self, user_input: str):
         target_chars = self.extract_cjk_characters(user_input)
-        lang = self.detect_language(user_input)
-        system_prompt = prompts.CHINESE_SYSTEM_PROMPT if lang == 'zh' else prompts.SYSTEM_PROMPT
+        langs        = self.detect_language(user_input)
+        multi        = len(langs) > 1
+
+        _LANG_LABELS = {'ja': 'JAPANESE', 'zh': 'CHINESE'}
+        _LANG_PROMPTS = {
+            'ja': prompts.SYSTEM_PROMPT,
+            'zh': prompts.CHINESE_SYSTEM_PROMPT,
+        }
 
         # --- PATH A: LITERAL CJK CHARACTER ROUTING ---
         if target_chars:
-            print(f"[*] Literal CJK string pattern matched. Targets: {', '.join(target_chars)}"
-                  f"  |  Language: {'Chinese' if lang == 'zh' else 'Japanese'}")
+            profile_str = ' + '.join(_LANG_LABELS[l] for l in langs)
+            print(f"[*] CJK targets: {', '.join(target_chars)}  |  Profiles: {profile_str}")
             print("=" * 70)
 
             for char in target_chars:
                 payload = self.data_engine.retrieve_character_payload(char)
                 if not payload:
-                    print(f"\n[!] Character '{char}' does not exist in localized data engine mapping indices.")
+                    print(f"\n[!] '{char}' not found in data engine.")
                     continue
 
                 resolved_root = payload.get("historical_glyph", char)
-                print(f"\n[Data Engine Lookups Pass: {char} -> Resolved Root: {resolved_root}]")
-                print("-" * 70)
+                print(f"\n[Data Engine: {char} → {resolved_root}]")
 
-                context_payload = compile_llm_context_matrix(payload, lang=lang)
-                self.execute_inference(context_payload, user_input, system_prompt=system_prompt)
-                print("\n" + "=" * 70)
+                for lang in langs:
+                    if multi:
+                        label = _LANG_LABELS[lang]
+                        print(f"\n{'━' * 70}")
+                        print(f"  ◆  {label} PROFILE")
+                        print(f"{'━' * 70}")
+
+                    context = compile_llm_context_matrix(payload, lang=lang)
+                    self.execute_inference(context, user_input, system_prompt=_LANG_PROMPTS[lang])
+
+            print("\n" + "=" * 70)
 
         # --- PATH B: DENSE SEMANTIC VECTOR RETRIEVAL ---
-        # Language detection is applied to the system prompt only.
-        # The vector index is language-agnostic (multilingual-e5-base).
         else:
             print(f"[*] No literal ideographs found. Executing dense semantic search...")
             print("=" * 70)
@@ -149,7 +166,6 @@ class InkstoneHybridTutor:
                 return
 
             print(f"[+] Injection candidates: {[hit['glyph'] for hit in search_hits]}")
-            print(f"[Running Conceptual Streaming Pass for query: \"{user_input}\"]")
             print("-" * 70)
 
             compiled_chunks = []
@@ -162,7 +178,13 @@ class InkstoneHybridTutor:
                 )
 
             context_payload = "\n".join(compiled_chunks)
-            self.execute_inference(context_payload, user_input, system_prompt=system_prompt)
+            # Path B uses language detection for the system prompt but runs a single pass
+            # (semantic results are already language-agnostic from the index)
+            primary_lang = langs[0]
+            self.execute_inference(
+                context_payload, user_input,
+                system_prompt=_LANG_PROMPTS[primary_lang]
+            )
             print("\n" + "=" * 70)
 
 
