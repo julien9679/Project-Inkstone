@@ -9,7 +9,7 @@ from transformers import AutoTokenizer, AutoModel
 MODEL_ID = "intfloat/multilingual-e5-base"
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 INDEX_PATH = "runtime_index.pt"
-JUKUGO_MAP_PATH = "jukugo_map.json"
+COMPOUND_MAP_PATH = "compound_map.json"
 
 
 class InkstoneQueryEngine:
@@ -22,10 +22,10 @@ class InkstoneQueryEngine:
         self.vector_matrix = payload["vector_matrix"].to(DEVICE)
         self.metadata = payload["metadata"]
 
-        self.jukugo_map = {}
-        if os.path.exists(JUKUGO_MAP_PATH):
-            with open(JUKUGO_MAP_PATH, "r", encoding="utf-8") as f:
-                self.jukugo_map = json.load(f)
+        self.compound_map = {}
+        if os.path.exists(COMPOUND_MAP_PATH):
+            with open(COMPOUND_MAP_PATH, "r", encoding="utf-8") as f:
+                self.compound_map = json.load(f)
 
         self.tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
         self.model = AutoModel.from_pretrained(MODEL_ID).to(DEVICE)
@@ -50,11 +50,10 @@ class InkstoneQueryEngine:
         Executes a dense matrix dot-product to calculate cosine similarity
         across the entire character array.
         """
-        # O(1) high-frequency lookup intercept
-        # jukugo_map stores two formats:
-        #   single character  → JLPT level integer or "N/A"
-        #   compound word     → {"reading": ..., "meaning": ..., "high_priority": ...}
-        direct_hit = self.jukugo_map.get(query_text.strip())
+        # O(1) lookup intercept against the compound map.
+        # Single-character entries → JLPT level integer or "N/A"
+        # Compound word entries   → {"reading": ..., "meaning": ..., "high_priority": ...}
+        direct_hit = self.compound_map.get(query_text.strip())
         if direct_hit is not None:
             if isinstance(direct_hit, dict) and "reading" in direct_hit:
                 print(

@@ -5,7 +5,7 @@ import copy
 # --- I/O Pathing ---
 INPUT_DICT_PATH = "enriched_master_dictionary.json"
 OUTPUT_DICT_PATH = "final_runtime_dictionary.json"
-JUKUGO_MAP_PATH = "jukugo_map.json"
+COMPOUND_MAP_PATH = "compound_map.json"
 
 
 def load_target_dataset():
@@ -76,12 +76,12 @@ def compile_assets():
     with open(OUTPUT_DICT_PATH, "w", encoding="utf-8") as f:
         json.dump(dictionary, f, ensure_ascii=False, indent=2)
 
-    with open(JUKUGO_MAP_PATH, "w", encoding="utf-8") as f:
+    with open(COMPOUND_MAP_PATH, "w", encoding="utf-8") as f:
         json.dump(runtime_lookup_map, f, ensure_ascii=False, indent=2)
 
     compound_count = sum(1 for v in runtime_lookup_map.values() if isinstance(v, dict))
     char_count = len(runtime_lookup_map) - compound_count
-    print(f"[+] jukugo_map: {char_count} character entries | {compound_count} compound entries.")
+    print(f"[+] compound_map: {char_count} character entries | {compound_count} compound entries.")
     print(f"[+] Final pipeline complete. Ready for ingestion: {OUTPUT_DICT_PATH}")
 
 

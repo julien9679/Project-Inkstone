@@ -4,11 +4,11 @@ import re
 import json
 import xml.etree.ElementTree as ET
 
+
 def load_hanzi_etymology(path="dictionary.txt"):
-    """Ingests the full Make Me a Hanzi ground truth profiles."""
     etym_map = {}
     if not os.path.exists(path):
-        print(f"[!] Warning: '{path}' missing. Fallback to basic profiles.")
+        print(f"[!] Warning: '{path}' missing.")
         return etym_map
     print(" -> Ingesting Make Me a Hanzi structural etymology mapping...")
     with open(path, "r", encoding="utf-8") as f:
@@ -27,55 +27,43 @@ def load_hanzi_etymology(path="dictionary.txt"):
 
 def load_unihan_data(path="Unihan_Readings.txt"):
     """
-    Parses Unihan_Readings.txt to extract definitions and reading data.
-
-    Japanese On'yomi (kGoOn, kKanOn, kToOn) feed the Japanese pipeline.
-    Cantonese (kCantonese) feeds the Chinese display pipeline (Phase 1).
-    Korean (kKorean) is extracted for Phase 2 readiness; not yet consumed
-    by any prompt or context builder.
-
-    Definition precedence: Kanjidic2 meanings always override Unihan kDefinition
-    for the same character — applied unconditionally in load_kanjidic2().
+    Extracted tags:
+      kGoOn, kKanOn, kToOn  — Japanese on'yomi
+      kKorean               — Sino-Korean readings (Phase 2 readiness)
+    Cantonese removed from pipeline scope.
+    Kanjidic2 meanings unconditionally override Unihan kDefinition (in load_kanjidic2).
     """
-    unihan_readings = {}
+    unihan_readings   = {}
     component_meanings = {}
     if not os.path.exists(path):
         print(f"[!] Warning: '{path}' missing.")
         return component_meanings, unihan_readings
 
     print(" -> Ingesting Unihan kDefinition and historical phonology arrays...")
-
-    TARGET_TAGS = {"kGoOn", "kKanOn", "kToOn", "kCantonese", "kKorean"}
+    TARGET_TAGS = {"kGoOn", "kKanOn", "kToOn", "kKorean"}
 
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
             if line.startswith("#") or not line.strip():
                 continue
             parts = line.split("\t")
-            if len(parts) >= 3:
-                codepoint = parts[0].strip()
-                tag       = parts[1].strip()
-                value     = parts[2].strip()
-                try:
-                    char = chr(int(codepoint.replace("U+", ""), 16))
-                except ValueError:
-                    continue
-
-                if tag == "kDefinition":
-                    component_meanings[char] = value
-                elif tag in TARGET_TAGS:
-                    if char not in unihan_readings:
-                        unihan_readings[char] = {}
-                    unihan_readings[char][tag] = value
+            if len(parts) < 3:
+                continue
+            codepoint, tag, value = parts[0].strip(), parts[1].strip(), parts[2].strip()
+            try:
+                char = chr(int(codepoint.replace("U+", ""), 16))
+            except ValueError:
+                continue
+            if tag == "kDefinition":
+                component_meanings[char] = value
+            elif tag in TARGET_TAGS:
+                unihan_readings.setdefault(char, {})[tag] = value
 
     return component_meanings, unihan_readings
 
 
 def load_kanjidic2(path="kanjidic2.xml", component_meanings=None):
-    """
-    Parses Kanjidic2 to map metadata, readings (ja_on/ja_kun), and semantic meanings.
-    Kanjidic2 meanings ALWAYS override Unihan kDefinition for the same character.
-    """
+    """Kanjidic2 meanings ALWAYS override Unihan kDefinition for the same character."""
     if component_meanings is None:
         component_meanings = {}
     kanjidic_meta = {}
@@ -87,7 +75,6 @@ def load_kanjidic2(path="kanjidic2.xml", component_meanings=None):
     try:
         tree = ET.parse(path)
         root = tree.getroot()
-
         for char_node in root:
             if char_node.tag != 'character':
                 continue
@@ -99,153 +86,315 @@ def load_kanjidic2(path="kanjidic2.xml", component_meanings=None):
             grade = jlpt = stroke_count = None
             is_kokuji = False
             kyujitai_variant = None
-            ja_on_readings = []
-            ja_kun_readings = []
+            ja_on = []
+            ja_kun = []
             meanings = []
 
-            misc_node = char_node.find('misc')
-            if misc_node is not None:
-                g_node = misc_node.find('grade')
-                if g_node is not None and g_node.text:
-                    try: grade = int(g_node.text)
-                    except ValueError: grade = g_node.text
-                j_node = misc_node.find('jlpt')
-                if j_node is not None and j_node.text:
-                    try: jlpt = int(j_node.text)
-                    except ValueError: jlpt = j_node.text
-                sc_node = misc_node.find('stroke_count')
-                if sc_node is not None and sc_node.text:
-                    try: stroke_count = int(sc_node.text)
-                    except ValueError: stroke_count = sc_node.text
-
-                for var_node in misc_node.findall('variant'):
-                    vt    = var_node.get('var_type')
-                    vtext = var_node.text
-                    if vt in ('jis208', 'jis212', 'jis213') and vtext:
-                        decoded_char = None
+            misc = char_node.find('misc')
+            if misc is not None:
+                for tag, attr in [('grade','grade'),('jlpt','jlpt'),('stroke_count','stroke_count')]:
+                    node = misc.find(tag)
+                    if node is not None and node.text:
+                        try: val = int(node.text)
+                        except ValueError: val = node.text
+                        if tag == 'grade': grade = val
+                        elif tag == 'jlpt': jlpt = val
+                        else: stroke_count = val
+                for var in misc.findall('variant'):
+                    vt, vtext = var.get('var_type'), var.text
+                    if vt in ('jis208','jis212','jis213') and vtext:
                         try:
                             parts = list(map(int, vtext.split('-')))
                             if len(parts) == 2: ku, ten = parts; plane = 1
                             elif len(parts) == 3: plane, ku, ten = parts
                             else: continue
-                            b1 = ku + 0x20 + 0x80
-                            b2 = ten + 0x20 + 0x80
+                            b1, b2 = ku+0x20+0x80, ten+0x20+0x80
                             if vt == 'jis208':
-                                decoded_char = bytes([b1, b2]).decode('euc_jp', errors='ignore')
+                                dc = bytes([b1,b2]).decode('euc_jp', errors='ignore')
                             elif vt == 'jis212':
-                                decoded_char = bytes([0x8F, b1, b2]).decode('euc_jp', errors='ignore')
-                            elif vt == 'jis213':
-                                decoded_char = bytes([b1, b2]).decode('euc_jis_2004', errors='ignore') if plane == 1 \
-                                          else bytes([0x8F, b1, b2]).decode('euc_jis_2004', errors='ignore')
+                                dc = bytes([0x8F,b1,b2]).decode('euc_jp', errors='ignore')
+                            else:
+                                enc = 'euc_jis_2004'
+                                dc = (bytes([b1,b2]) if plane==1 else bytes([0x8F,b1,b2])).decode(enc, errors='ignore')
+                            if dc and dc.strip() and dc != lit:
+                                kyujitai_variant = dc; break
                         except Exception:
                             pass
-                        if decoded_char and decoded_char.strip() and decoded_char != lit:
-                            kyujitai_variant = decoded_char
-                            break
 
-            rm_meaning_node = char_node.find('reading_meaning')
-            if rm_meaning_node is not None:
-                rmgroup_node = rm_meaning_node.find('rmgroup')
-                if rmgroup_node is not None:
-                    pinyin_nodes = [r for r in rmgroup_node if r.tag == 'reading' and r.get('r_type') == 'pinyin']
-                    if not pinyin_nodes:
+            rm = char_node.find('reading_meaning')
+            if rm is not None:
+                rmg = rm.find('rmgroup')
+                if rmg is not None:
+                    if not [r for r in rmg if r.tag == 'reading' and r.get('r_type') == 'pinyin']:
                         is_kokuji = True
-                    for r_node in rmgroup_node.findall('reading'):
-                        rt = r_node.get('r_type')
-                        if rt == 'ja_on' and r_node.text:
-                            ja_on_readings.append(r_node.text)
-                        elif rt == 'ja_kun' and r_node.text:
-                            ja_kun_readings.append(r_node.text)
-                    for meaning_node in rmgroup_node:
-                        if meaning_node.tag == 'meaning' and 'm_lang' not in meaning_node.attrib:
-                            if meaning_node.text:
-                                meanings.append(meaning_node.text)
+                    for r in rmg.findall('reading'):
+                        rt = r.get('r_type')
+                        if rt == 'ja_on' and r.text: ja_on.append(r.text)
+                        elif rt == 'ja_kun' and r.text: ja_kun.append(r.text)
+                    for m in rmg:
+                        if m.tag == 'meaning' and 'm_lang' not in m.attrib and m.text:
+                            meanings.append(m.text)
 
             rad_num = None
-            radical_node = char_node.find('radical')
-            if radical_node is not None:
-                for rad_value in radical_node:
-                    if rad_value.tag == 'rad_value' and rad_value.get('rad_type') == 'classical':
-                        if rad_value.text:
-                            try: rad_num = int(rad_value.text)
-                            except ValueError: pass
+            radical = char_node.find('radical')
+            if radical is not None:
+                for rv in radical:
+                    if rv.tag == 'rad_value' and rv.get('rad_type') == 'classical' and rv.text:
+                        try: rad_num = int(rv.text)
+                        except ValueError: pass
                         break
 
             if meanings:
                 component_meanings[lit] = ", ".join(meanings[:3])
-
             kanjidic_meta[lit] = {
                 "grade": grade, "jlpt": jlpt, "stroke_count": stroke_count,
                 "radical_num": rad_num, "kyujitai": kyujitai_variant,
-                "is_kokuji": is_kokuji, "ja_on": ja_on_readings, "ja_kun": ja_kun_readings
+                "is_kokuji": is_kokuji, "ja_on": ja_on, "ja_kun": ja_kun
             }
     except Exception as e:
-        print(f"[!] Error parsing Kanjidic2: {e}")
-
+        print(f"[!] Kanjidic2 error: {e}")
     return kanjidic_meta
 
 
 def load_kanjivg_components(path="kanjivg.xml"):
-    """Parses kanjivg.xml component maps."""
     kanjivg_map = {}
     if not os.path.exists(path):
         print(f"[!] Warning: '{path}' missing.")
         return kanjivg_map
-
     print(" -> Parsing kanjivg.xml hierarchical component maps...")
     try:
         tree = ET.parse(path)
         root = tree.getroot()
         kvg_ns = "{http://kanjivg.tagaini.net}"
 
-        def extract_top_components(node, is_root=False):
-            comps = []
+        def extract(node, is_root=False):
             element  = node.get(f'{kvg_ns}element') or node.get('element')
             original = node.get(f'{kvg_ns}original') or node.get('original')
             if not is_root and (original or element):
                 return [original if original else element]
+            comps = []
             for child in node:
                 if child.tag == 'g':
-                    comps.extend(extract_top_components(child, is_root=False))
+                    comps.extend(extract(child))
             return comps
 
-        for kanji_node in root:
-            if kanji_node.tag != 'kanji':
-                continue
-            kanji_id = kanji_node.get('id')
-            if not kanji_id or '_' not in kanji_id:
-                continue
+        for kn in root:
+            if kn.tag != 'kanji': continue
+            kid = kn.get('id')
+            if not kid or '_' not in kid: continue
+            try: kc = chr(int(kid.split('_')[1], 16))
+            except ValueError: continue
+            rg = kn.find('g')
+            if rg is None: continue
+            re_elem = rg.get(f'{kvg_ns}element') or rg.get('element')
+            raw = extract(rg, is_root=True)
+            comps = [c for c in raw if c and c != re_elem]
+            seen = set()
+            comps = [c for c in comps if not (c in seen or seen.add(c))]
+            if comps:
+                kanjivg_map[kc] = comps
+    except Exception as e:
+        print(f"[!] KanjiVG error: {e}")
+    return kanjivg_map
+
+
+def load_hsk_data(path="hsk30-chars.csv"):
+    """
+    Loads HSK 3.0 character-level data from ivankra/hsk30's hsk30-chars.csv.
+
+    File: https://raw.githubusercontent.com/ivankra/hsk30/master/hsk30-chars.csv
+    Format: CSV with header row.
+    Relevant columns (located by header name, order-independent):
+      - Simplified  : the character in simplified Chinese script
+      - Level       : HSK 3.0 level — integer 1-6 or the string "7-9" (advanced)
+      - Traditional : traditional variants, /-separated
+
+    Both simplified forms and traditional variants are indexed.
+    Level "7-9" is stored as 7.
+
+    enrich_dictionary.py looks up by trad_root first, then simp_glyph,
+    so traditional entries (話, 氣, etc.) are correctly resolved.
+    """
+    hsk_map = {}
+    cjk     = re.compile(r'[\u4e00-\u9fff\u3400-\u4dbf]')
+
+    if not os.path.exists(path):
+        print(f"[!] Warning: '{path}' missing. Run: python download_assets.py")
+        return hsk_map
+
+    print(f" -> Building HSK character index from '{path}'...")
+
+    with open(path, encoding="utf-8") as f:
+        lines = f.readlines()
+
+    if not lines:
+        return hsk_map
+
+    # Parse header row to locate columns by name (order-independent)
+    header      = [col.strip().strip('"') for col in lines[0].split(',')]
+    simp_col    = next((i for i, h in enumerate(header) if h.lower() in ('simplified', 'char', 'character')), 0)
+    level_col   = next((i for i, h in enumerate(header) if h.lower() == 'level'), None)
+    trad_col    = next((i for i, h in enumerate(header) if h.lower() == 'traditional'), None)
+
+    if level_col is None:
+        print(f"    [!] 'Level' column not found in header: {header}")
+        return hsk_map
+
+    count = 0
+    for line in lines[1:]:
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(',')
+
+        simp = parts[simp_col].strip().strip('"') if simp_col < len(parts) else ""
+        if not simp:
+            continue
+
+        # Parse level — handle "7-9" → 7
+        level_str = parts[level_col].strip().strip('"') if level_col < len(parts) else ""
+        if level_str == '7-9':
+            level = 7
+        else:
             try:
-                char_code  = int(kanji_id.split('_')[1], 16)
-                kanji_char = chr(char_code)
+                level = int(level_str)
             except ValueError:
                 continue
 
-            root_g = kanji_node.find('g')
-            if root_g is None:
-                continue
-            root_element  = root_g.get(f'{kvg_ns}element') or root_g.get('element')
-            raw_components = extract_top_components(root_g, is_root=True)
+        # Index simplified character
+        if simp not in hsk_map or level < hsk_map[simp]:
+            hsk_map[simp] = level
+        count += 1
 
-            components = []
-            for comp in raw_components:
-                if comp and comp != root_element and comp not in components:
-                    components.append(comp)
-            if components:
-                kanjivg_map[kanji_char] = components
-    except Exception as e:
-        print(f"[!] Error parsing KanjiVG: {e}")
-    return kanjivg_map
+        # Index traditional variants
+        if trad_col is not None and trad_col < len(parts):
+            trad_str = parts[trad_col].strip().strip('"')
+            for variant in trad_str.split('/'):
+                variant = variant.strip()
+                for tc in cjk.findall(variant):
+                    if tc not in hsk_map or level < hsk_map[tc]:
+                        hsk_map[tc] = level
+
+    print(f" -> HSK index: {len(hsk_map)} entries (simplified + traditional variants).")
+    return hsk_map
+
+
+def load_cedict(path="cedict.txt"):
+    """
+    Parses CC-CEDICT to build a Chinese compound vocabulary index.
+
+    Format (one entry per line, comments start with #):
+        Traditional Simplified [pinyin] /def1/def2/.../
+
+    Only multi-character entries are indexed — single-character entries are
+    character-level data, not compounds. Definitions are cleaned of CC-CEDICT
+    metadata markers (CL: classifiers, 'see ...', 'also written ...' etc.).
+
+    Pinyin is stored as space-separated numbered-tone syllables (e.g. "dian4 hua4").
+    context_builder._format_compound_pinyin() converts these to diacritics at
+    display time.
+
+    Returns:
+        cedict_map:     {cjk_char: [{trad, simp, pinyin, meaning}, ...]}
+                        Indexed by each constituent traditional CJK character.
+        compound_index: {trad_word: {simp, pinyin, meaning}}
+                        O(1) lookup by traditional compound form.
+    """
+    cedict_map    = {}
+    compound_index = {}
+    cjk           = re.compile(r'[\u4e00-\u9fff\u3400-\u4dbf]')
+
+    # Patterns to strip from CC-CEDICT definition fields
+    _cls_strip  = re.compile(r'CL:[^\s/]+')          # classifier notation
+    _see_strip  = re.compile(r'see [^\s/]+(\[[^\]]+\])?')  # cross-references
+    _also_strip = re.compile(r'also written [^\s/]+(\[[^\]]+\])?')
+    _bracket    = re.compile(r'\[[^\]]+\]')           # bracketed content in defs
+
+    if not os.path.exists(path):
+        print(f"[!] Warning: '{path}' missing. Run: python download_assets.py")
+        return cedict_map, compound_index
+
+    print(f" -> Parsing CC-CEDICT Chinese compound vocabulary from '{path}'...")
+
+    count = 0
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+
+            # Split: Traditional Simplified [pinyin] /defs/
+            try:
+                # Pinyin is between first [ and ]
+                bracket_start = line.index('[')
+                bracket_end   = line.index(']', bracket_start)
+                pinyin        = line[bracket_start + 1:bracket_end].strip()
+
+                # Traditional and Simplified are before the bracket
+                pre           = line[:bracket_start].strip().split()
+                if len(pre) < 2:
+                    continue
+                trad, simp = pre[0], pre[1]
+
+                # Definitions are after the closing ] between slashes
+                def_section = line[bracket_end + 1:].strip()
+                if not def_section.startswith('/'):
+                    continue
+                raw_defs = [d.strip() for d in def_section.split('/') if d.strip()]
+
+                # Clean definitions — remove classifier notations and cross-refs
+                clean_defs = []
+                for d in raw_defs:
+                    d = _cls_strip.sub('', d).strip()
+                    d = _see_strip.sub('', d).strip()
+                    d = _also_strip.sub('', d).strip()
+                    d = _bracket.sub('', d).strip()
+                    d = d.strip('(), ')
+                    if d:
+                        clean_defs.append(d)
+
+                if not clean_defs:
+                    continue
+
+                meaning = "; ".join(clean_defs[:3])
+
+            except (ValueError, IndexError):
+                continue
+
+            # Only index multi-character compounds
+            if len(trad) < 2:
+                continue
+
+            compound_entry = {
+                "trad":    trad,
+                "simp":    simp,
+                "pinyin":  pinyin,
+                "meaning": meaning
+            }
+
+            if trad not in compound_index:
+                compound_index[trad] = {"simp": simp, "pinyin": pinyin, "meaning": meaning}
+
+            # Index under each constituent traditional CJK character
+            for char in set(cjk.findall(trad)):
+                cedict_map.setdefault(char, [])
+                if not any(c["trad"] == trad for c in cedict_map[char]):
+                    cedict_map[char].append(compound_entry)
+
+            count += 1
+
+    print(
+        f" -> CC-CEDICT: {count} compound entries | "
+        f"{len(cedict_map)} constituent chars | "
+        f"{len(compound_index)} compound forms."
+    )
+    return cedict_map, compound_index
 
 
 def load_jmdict(path="JMdict_e.xml"):
     """
-    Parses JMdict (English subset, sanitized by download_assets.py) to build a
-    verified compound vocabulary index.
-
-    Returns:
-        jmdict_map:     { cjk_char: [ {word, reading, meaning, high_priority}, ... ] }
-        compound_index: { compound_word: {reading, meaning, high_priority} }
+    Parses sanitized JMdict_e.xml (produced by download_assets.py).
+    Returns (jmdict_map, compound_index) — empty on failure.
     """
     jmdict_map    = {}
     compound_index = {}
@@ -254,96 +403,80 @@ def load_jmdict(path="JMdict_e.xml"):
         print(f"[!] Warning: '{path}' missing. Run: python download_assets.py")
         return jmdict_map, compound_index
 
-    cjk_range            = re.compile(r'[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]')
-    HIGH_PRIORITY_MARKERS = {"ichi1", "news1", "spec1", "gai1", "ichi2", "news2"}
+    cjk              = re.compile(r'[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]')
+    HIGH_PRI_MARKERS  = {"ichi1","news1","spec1","gai1","ichi2","news2"}
 
     print(" -> Parsing JMdict_e.xml compound vocabulary index (iterparse)...")
-
     try:
         count = 0
         for event, elem in ET.iterparse(path, events=("end",)):
             if elem.tag != "entry":
-                elem.clear()
-                continue
+                continue  # Do NOT clear — child elements (keb, reb, gloss…) must remain
+                          # in the tree until the parent <entry> end event is processed.
+                          # elem.clear() on a child removes its own sub-elements, so by the
+                          # time we reach </entry>, k_ele.find("keb") would return None.
+                          # entry.clear() at the end of each iteration frees everything.
 
             k_eles = elem.findall("k_ele")
             if not k_eles:
-                elem.clear()
-                continue
+                elem.clear(); continue
 
-            kanji_forms    = []
-            form_priorities = {}
-            for k_ele in k_eles:
-                keb = k_ele.find("keb")
-                if keb is None or not keb.text:
-                    continue
-                word = keb.text.strip()
-                kanji_forms.append(word)
-                priorities = {pri.text for pri in k_ele.findall("ke_pri") if pri.text}
-                form_priorities[word] = bool(priorities & HIGH_PRIORITY_MARKERS)
+            forms     = []
+            form_prio = {}
+            for ke in k_eles:
+                keb = ke.find("keb")
+                if keb is None or not keb.text: continue
+                w = keb.text.strip()
+                forms.append(w)
+                pris = {p.text for p in ke.findall("ke_pri") if p.text}
+                form_prio[w] = bool(pris & HIGH_PRI_MARKERS)
 
-            if not kanji_forms:
-                elem.clear()
-                continue
+            if not forms:
+                elem.clear(); continue
 
             reading = None
-            for r_ele in elem.findall("r_ele"):
-                if r_ele.find("re_nokanji") is not None:
-                    continue
-                reb = r_ele.find("reb")
+            for re_ in elem.findall("r_ele"):
+                if re_.find("re_nokanji") is not None: continue
+                reb = re_.find("reb")
                 if reb is not None and reb.text:
-                    reading = reb.text.strip()
-                    break
+                    reading = reb.text.strip(); break
 
             if not reading:
-                elem.clear()
-                continue
+                elem.clear(); continue
 
-            meaning_parts = []
-            first_sense   = elem.find("sense")
-            if first_sense is not None:
-                for gloss in first_sense.findall("gloss"):
-                    if gloss.text and gloss.text.strip():
-                        meaning_parts.append(gloss.text.strip())
-                        if len(meaning_parts) >= 3:
-                            break
+            parts = []
+            sense = elem.find("sense")
+            if sense is not None:
+                for g in sense.findall("gloss"):
+                    if g.text and g.text.strip():
+                        parts.append(g.text.strip())
+                        if len(parts) >= 3: break
 
-            if not meaning_parts:
-                elem.clear()
-                continue
+            if not parts:
+                elem.clear(); continue
 
-            meaning = "; ".join(meaning_parts)
+            meaning = "; ".join(parts)
 
-            for word in kanji_forms:
-                is_high_priority = form_priorities.get(word, False)
+            for word in forms:
+                hi = form_prio.get(word, False)
                 if word not in compound_index:
-                    compound_index[word] = {
-                        "reading": reading, "meaning": meaning,
-                        "high_priority": is_high_priority
-                    }
-                for char in set(cjk_range.findall(word)):
+                    compound_index[word] = {"reading": reading, "meaning": meaning, "high_priority": hi}
+                for char in set(cjk.findall(word)):
                     if char not in jmdict_map:
                         jmdict_map[char] = []
                     if not any(c["word"] == word for c in jmdict_map[char]):
-                        jmdict_map[char].append({
-                            "word": word, "reading": reading,
-                            "meaning": meaning, "high_priority": is_high_priority
-                        })
-
+                        jmdict_map[char].append({"word": word, "reading": reading,
+                                                  "meaning": meaning, "high_priority": hi})
             count += 1
             if count % 10000 == 0:
-                print(f"    -> {count} entries processed...")
+                print(f"    -> {count} entries...")
             elem.clear()
 
     except ET.ParseError as e:
         print(f"[!] JMdict parse error: {e}")
     except Exception as e:
-        print(f"[!] Error parsing JMdict: {e}")
+        print(f"[!] JMdict error: {e}")
 
-    print(
-        f" -> JMdict complete: {count} entries | "
-        f"{len(jmdict_map)} constituent chars | "
-        f"{len(compound_index)} compound forms."
-    )
+    print(f" -> JMdict: {count} entries | {len(jmdict_map)} chars | {len(compound_index)} compounds.")
     return jmdict_map, compound_index
 

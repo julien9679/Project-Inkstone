@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import json
 import os
 import re
 import torch
@@ -11,15 +10,14 @@ from search_engine import InkstoneQueryEngine
 from data_engine import InkstoneDataEngine
 from context_builder import compile_llm_context_matrix
 
-
 # ---------------------------------------------------------------------------
 # Language detection trigger sets
 # ---------------------------------------------------------------------------
 
 _ZH_TRIGGERS = {
-    'chinese', 'mandarin', 'cantonese', 'sinitic',
-    'chinois', 'mandarine', 'cantonais',
-    '中文', '普通话', '普通話', '汉语', '漢語', '廣東話', '粤语', '粵語',
+    'chinese', 'mandarin', 'sinitic',
+    'chinois', 'mandarine',
+    '中文', '普通话', '普通話', '汉语', '漢語',
     '/zh', 'zh:',
 }
 
@@ -32,54 +30,102 @@ _JA_TRIGGERS = {
     '/ja', 'ja:',
 }
 
+_KO_TRIGGERS = {
+    'korean', 'hanja', 'hangul', 'hangeul', 'sino-korean',
+    'coréen', 'hancha',
+    '한국어', '한자', '한글', '조선어', '漢字音',
+    '/ko', 'ko:',
+}
+
+_LANG_LABELS  = {'ja': 'JAPANESE', 'zh': 'CHINESE', 'ko': 'KOREAN HANJA'}
+_LANG_PROMPTS = {'ja': None, 'zh': None, 'ko': None}   # populated after prompts import
+
+
+def _is_valid_for_lang(target_char: str, payload: dict, lang: str) -> bool:
+    """
+    Returns True if the queried character form is appropriate for the given
+    language profile.
+
+    Japanese profile — skip if target is the simplified Chinese form and is
+    distinct from both the traditional root and the Japanese shinjitai:
+        广 (simp-ZH of 廣, not the shinjitai 広) → skip Japanese profile
+
+    Chinese profile — skip if target is a Japanese shinjitai that is NOT also
+    the simplified Chinese form:
+        広 (shinjitai of 廣, not the simp-ZH 广) → skip Chinese profile
+
+    Traditional root (廣) → valid for both profiles.
+    """
+    trad_root = payload.get("historical_glyph", target_char)
+    is_shin   = payload.get("is_shinjitai", False)
+    simp_zh   = (payload.get("simplified_chinese") or {}).get("glyph")
+
+    if lang == 'ja':
+        if (simp_zh
+                and target_char == simp_zh
+                and target_char != trad_root
+                and not is_shin):
+            return False
+        return True
+
+    if lang == 'zh':
+        if (is_shin
+                and target_char != trad_root
+                and (not simp_zh or target_char != simp_zh)):
+            return False
+        return True
+
+    if lang == 'ko':
+        # Korean profile only makes sense when we have a Sino-Korean reading
+        ko_branch = payload.get("korean_hanja") or {}
+        return bool(ko_branch.get("hangul"))
+
+    return True
+
 
 class InkstoneHybridTutor:
     def __init__(self):
+        # Resolve dictionary path
         self.db_path = config.FINAL_RUNTIME_DICTIONARY
         if not os.path.exists(self.db_path) and os.path.exists("enriched_master_dictionary.json"):
             self.db_path = "enriched_master_dictionary.json"
 
         self.data_engine          = InkstoneDataEngine(dict_path=self.db_path)
         self.vector_search_engine = InkstoneQueryEngine()
-
         self.tokenizer, self.model, self.device = config.initialize_environment()
         self.streamer = TextStreamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True)
 
-        eos_token_ids = {self.tokenizer.eos_token_id}
-        if hasattr(self.tokenizer, "all_special_ids") and self.tokenizer.all_special_ids:
-            eos_token_ids.update(self.tokenizer.all_special_ids)
-        self.final_eos_ids = list(filter(lambda x: x is not None, eos_token_ids))
+        eos_ids = {self.tokenizer.eos_token_id}
+        if hasattr(self.tokenizer, "all_special_ids"):
+            eos_ids.update(self.tokenizer.all_special_ids)
+        self.final_eos_ids = list(filter(None, eos_ids))
+
+        # Wire prompt lookup after import
+        _LANG_PROMPTS['ja'] = prompts.SYSTEM_PROMPT
+        _LANG_PROMPTS['zh'] = prompts.CHINESE_SYSTEM_PROMPT
+        _LANG_PROMPTS['ko'] = prompts.KOREAN_SYSTEM_PROMPT
 
     # -----------------------------------------------------------------------
 
     def detect_language(self, text: str) -> list:
         """
-        Returns the list of language profiles to generate for this query.
+        Returns the list of language profiles to generate, always in
+        CHINESE → JAPANESE → KOREAN order.
 
-        Explicit Chinese trigger(s) only  → ['zh']
-        Explicit Japanese trigger(s) only → ['ja']
-        Both explicit                     → ['ja', 'zh']
-        Neither (natural open question)   → ['ja', 'zh']  ← maximum information
-
-        Korean ('ko') will be added here in Phase 2.
-
-        Examples:
-            "tell me about 話"              → ['ja', 'zh']
-            "tell me about 話 in Chinese"   → ['zh']
-            "tell me about 話 in Japanese"  → ['ja']
-            "what kanji is this"            → ['ja']
-            "compare Japanese and Chinese"  → ['ja', 'zh']
+        No triggers → all three profiles (maximum information, consistent order).
+        Explicit trigger(s) → only the triggered language(s), same order.
         """
-        text_lower = text.lower()
-        has_zh = any(t in text_lower for t in _ZH_TRIGGERS)
-        has_ja = any(t in text_lower for t in _JA_TRIGGERS)
+        t = text.lower()
+        has_zh = any(trigger in t for trigger in _ZH_TRIGGERS)
+        has_ja = any(trigger in t for trigger in _JA_TRIGGERS)
+        has_ko = any(trigger in t for trigger in _KO_TRIGGERS)
 
-        if has_zh and not has_ja:
-            return ['zh']
-        if has_ja and not has_zh:
-            return ['ja']
-        # Both triggered (comparison query) or neither (open question) → full profile
-        return ['ja', 'zh']
+        langs = []
+        if has_zh: langs.append('zh')
+        if has_ja: langs.append('ja')
+        if has_ko: langs.append('ko')
+
+        return langs if langs else ['zh', 'ja', 'ko']
 
     def extract_cjk_characters(self, text: str) -> list:
         return re.compile(r'[\u4e00-\u9fff]').findall(text)
@@ -90,31 +136,26 @@ class InkstoneHybridTutor:
 
         messages = [
             {"role": "system", "content": system_prompt},
-            {
-                "role": "user",
-                "content": f"CONTEXT MATRIX:\n{context_payload}\n\nUSER ORIGINAL QUERY: {raw_query}"
-            }
+            {"role": "user",
+             "content": f"CONTEXT MATRIX:\n{context_payload}\n\nUSER ORIGINAL QUERY: {raw_query}"}
         ]
-
-        formatted_prompt = self.tokenizer.apply_chat_template(
+        formatted = self.tokenizer.apply_chat_template(
             messages, tokenize=False, add_generation_prompt=True
         )
-        inputs = self.tokenizer([formatted_prompt], return_tensors="pt").to(self.device)
+        inputs = self.tokenizer([formatted], return_tensors="pt").to(self.device)
 
         with torch.no_grad():
             self.model.generate(
                 **inputs,
                 streamer=self.streamer,
-                max_new_tokens=1200,
+                max_new_tokens=config.MAX_NEW_TOKENS,
                 do_sample=True,
-                temperature=0.35,
-                top_p=0.9,
+                temperature=config.TEMPERATURE,
+                top_p=config.TOP_P,
                 eos_token_id=self.final_eos_ids,
-                pad_token_id=(
-                    self.tokenizer.pad_token_id
-                    if self.tokenizer.pad_token_id is not None
-                    else self.tokenizer.eos_token_id
-                )
+                pad_token_id=(self.tokenizer.pad_token_id
+                              if self.tokenizer.pad_token_id is not None
+                              else self.tokenizer.eos_token_id)
             )
 
     def route_query(self, user_input: str):
@@ -122,13 +163,7 @@ class InkstoneHybridTutor:
         langs        = self.detect_language(user_input)
         multi        = len(langs) > 1
 
-        _LANG_LABELS = {'ja': 'JAPANESE', 'zh': 'CHINESE'}
-        _LANG_PROMPTS = {
-            'ja': prompts.SYSTEM_PROMPT,
-            'zh': prompts.CHINESE_SYSTEM_PROMPT,
-        }
-
-        # --- PATH A: LITERAL CJK CHARACTER ROUTING ---
+        # --- PATH A: LITERAL CJK ---
         if target_chars:
             profile_str = ' + '.join(_LANG_LABELS[l] for l in langs)
             print(f"[*] CJK targets: {', '.join(target_chars)}  |  Profiles: {profile_str}")
@@ -140,65 +175,62 @@ class InkstoneHybridTutor:
                     print(f"\n[!] '{char}' not found in data engine.")
                     continue
 
-                resolved_root = payload.get("historical_glyph", char)
-                print(f"\n[Data Engine: {char} → {resolved_root}]")
+                resolved = payload.get("historical_glyph", char)
+                print(f"\n[Data Engine: {char} → {resolved}]")
 
+                ran_any = False
                 for lang in langs:
+                    if not _is_valid_for_lang(char, payload, lang):
+                        if multi:
+                            label = _LANG_LABELS[lang]
+                            print(f"\n{'━'*70}")
+                            print(f"  ◆  {label} PROFILE — not applicable for this character form")
+                            print(f"{'━'*70}")
+                        continue
+
                     if multi:
-                        label = _LANG_LABELS[lang]
-                        print(f"\n{'━' * 70}")
-                        print(f"  ◆  {label} PROFILE")
-                        print(f"{'━' * 70}")
+                        print(f"\n{'━'*70}\n  ◆  {_LANG_LABELS[lang]} PROFILE\n{'━'*70}")
 
                     context = compile_llm_context_matrix(payload, lang=lang)
                     self.execute_inference(context, user_input, system_prompt=_LANG_PROMPTS[lang])
+                    ran_any = True
 
             print("\n" + "=" * 70)
 
-        # --- PATH B: DENSE SEMANTIC VECTOR RETRIEVAL ---
+        # --- PATH B: DENSE SEMANTIC SEARCH ---
         else:
-            print(f"[*] No literal ideographs found. Executing dense semantic search...")
+            print("[*] No literal ideographs — executing dense semantic search...")
             print("=" * 70)
 
-            search_hits = self.vector_search_engine.search(user_input, top_k=3)
-            if not search_hits:
-                print("[!] Dense vector workspace returned zero similarity anchors.")
+            hits = self.vector_search_engine.search(user_input, top_k=3)
+            if not hits:
+                print("[!] Vector search returned no results.")
                 return
 
-            print(f"[+] Injection candidates: {[hit['glyph'] for hit in search_hits]}")
+            print(f"[+] Candidates: {[h['glyph'] for h in hits]}")
             print("-" * 70)
 
-            compiled_chunks = []
-            for hit in search_hits:
-                compiled_chunks.append(
-                    f"Match Score: {hit['score']:.4f} | Character Node: {hit['glyph']} "
-                    f"(Root: {hit['traditional_root']})\n"
-                    f"Payload Segment:\n{hit['rag_context_chunk']}\n"
-                    f"{'-'*30}"
-                )
-
-            context_payload = "\n".join(compiled_chunks)
-            # Path B uses language detection for the system prompt but runs a single pass
-            # (semantic results are already language-agnostic from the index)
-            primary_lang = langs[0]
+            chunks = [
+                f"Match Score: {h['score']:.4f} | Node: {h['glyph']} (Root: {h['traditional_root']})\n"
+                f"{h['rag_context_chunk']}\n{'-'*30}"
+                for h in hits
+            ]
             self.execute_inference(
-                context_payload, user_input,
-                system_prompt=_LANG_PROMPTS[primary_lang]
+                "\n".join(chunks), user_input,
+                system_prompt=_LANG_PROMPTS[langs[0]]
             )
             print("\n" + "=" * 70)
 
 
 if __name__ == "__main__":
-    tutor_system = InkstoneHybridTutor()
-
+    tutor = InkstoneHybridTutor()
     while True:
         try:
-            user_query = input("\nAsk Project Inkstone a question (or type 'exit'): ").strip()
-            if user_query.lower() == 'exit':
+            q = input("\nAsk Project Inkstone a question (or type 'exit'): ").strip()
+            if q.lower() == 'exit':
                 break
-            if not user_query:
-                continue
-            tutor_system.route_query(user_query)
+            if q:
+                tutor.route_query(q)
         except KeyboardInterrupt:
             break
 

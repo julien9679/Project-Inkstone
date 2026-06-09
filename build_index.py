@@ -84,11 +84,23 @@ def main():
             f"  - Tō-on (Tang reading lineage):             {to_on}\n"
             f"  - Kan'yō-on (irregular/conventional):       {kanyo_on}\n"
             f"Native Japanese Vocabulary (Kun'yomi): {kun_str if kun_str else 'None'}\n"
+            f"HSK Level: {meta.get('hsk_level', 'N/A')}\n"
             f"Modern Layout Components: {comp_str}\n"
             f"Etymological Classification: {etym.get('classification', 'Unknown')}\n"
             f"Structural Evolution Notes: {etym.get('structural_evolution_note', '')}\n"
             f"Visual Discrepancy Warnings: {etym.get('component_discrepancy_warning', 'None')}"
         )
+
+        # Append Chinese compound examples from CC-CEDICT so that semantic
+        # queries like "Chinese word for telephone" or "compounds with 話"
+        # resolve correctly in Path B (dense vector retrieval).
+        zh_compounds = entry.get("verified_compounds_zh", [])
+        if zh_compounds:
+            zh_sample = "; ".join(
+                f"{c['trad']} ({c['pinyin']}): {c['meaning']}"
+                for c in zh_compounds[:5]
+            )
+            text_to_encode += f"\nChinese Compound Examples (CC-CEDICT): {zh_sample}"
 
         entry["rag_payload"] = text_to_encode
 

@@ -5,16 +5,29 @@ import shutil
 import zipfile
 import urllib.request
 
-# --- Target Destinations & Endpoints ---
+# --- JMdict (English subset) ---
 JMDICT_URL   = "https://www.edrdg.org/pub/Nihongo/JMdict_e.gz"
 JMDICT_GZ    = "JMdict_e.gz"
 JMDICT_RAW   = "JMdict_e_raw.xml"
 JMDICT_CLEAN = "JMdict_e.xml"
+MIN_JMDICT_BYTES = 5 * 1024 * 1024  # 5 MB floor — valid file is ~20–30 MB
 
-# Valid JMdict_e is ~20-30MB uncompressed. Anything under this threshold
-# is treated as a corrupt/incomplete file and triggers a re-download.
-MIN_JMDICT_BYTES = 5 * 1024 * 1024  # 5MB
+# --- CC-CEDICT (Chinese-English dictionary for Chinese compound vocabulary) ---
+# Format per line: Traditional Simplified [pinyin] /def1/def2/.../
+# ~120,000 entries; both traditional and simplified forms per entry.
+CEDICT_URL  = "https://www.mdbg.net/chinese/export/cedict/cedict_1_0_ts_utf-8_mdbg.txt.gz"
+CEDICT_GZ   = "cedict.txt.gz"
+CEDICT_PATH = "cedict.txt"
 
+# --- HSK 3.0 character list (ivankra/hsk30) ---
+# hsk30-chars.csv: pre-built character-level list, 3000 entries.
+# Columns (CSV with header row): Simplified, Level, WritingLevel, Traditional, Freq, Examples
+# Level values: 1-6 or "7-9" (advanced). Traditional: /-separated variants.
+# load_hsk_data() in lexicon_parsers.py parses this by header name.
+HSK_URL  = "https://raw.githubusercontent.com/ivankra/hsk30/master/hsk30-chars.csv"
+HSK_PATH = "hsk30-chars.csv"
+
+# --- Other character resources ---
 RESOURCES = {
     "kanjidic2.xml": "https://www.edrdg.org/kanjidic/kanjidic2.xml.gz",
     "kanjivg.xml":   "https://raw.githubusercontent.com/KanjiVG/kanjivg/master/kanjivg.xml",
@@ -26,151 +39,144 @@ UNIHAN_FILES   = ["Unihan_Readings.txt", "Unihan_IRGSources.txt", "Unihan_Varian
 
 
 def download_file(url, destination):
-    """Downloads a file with a custom User-Agent and a progress indicator."""
     print(f" -> Fetching {os.path.basename(destination)}...")
     try:
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req) as response:
-            total_size = int(response.info().get('Content-Length', 0))
-            bytes_downloaded = 0
-            block_size = 16384
-            with open(destination, 'wb') as out_file:
+        with urllib.request.urlopen(req) as resp:
+            total = int(resp.info().get('Content-Length', 0))
+            done  = 0
+            with open(destination, 'wb') as f:
                 while True:
-                    buffer = response.read(block_size)
-                    if not buffer:
+                    buf = resp.read(16384)
+                    if not buf:
                         break
-                    bytes_downloaded += len(buffer)
-                    out_file.write(buffer)
-                    if total_size > 0:
-                        progress = min(int(bytes_downloaded * 100 / total_size), 100)
-                        print(f"\r    Downloading: {progress}%", end="")
-        print("\n    [+] Download complete.")
+                    done += len(buf)
+                    f.write(buf)
+                    if total:
+                        print(f"\r    {min(int(done*100/total),100)}%", end="")
+        print("\n    [+] Done.")
     except Exception as e:
-        print(f"\n    [!] Failed to download {url}: {e}")
+        print(f"\n    [!] Failed: {e}")
 
 
 def handle_gzip(filepath):
-    """Decompresses standard .gz assets cleanly."""
     if filepath.endswith(".gz") and os.path.exists(filepath):
-        target_name = filepath[:-3]
-        print(f" -> Decompressing {filepath} into {target_name}...")
-        with gzip.open(filepath, 'rb') as f_in:
-            with open(target_name, 'wb') as f_out:
-                shutil.copyfileobj(f_in, f_out)
+        target = filepath[:-3]
+        print(f" -> Decompressing {filepath}...")
+        with gzip.open(filepath, 'rb') as fi:
+            with open(target, 'wb') as fo:
+                shutil.copyfileobj(fi, fo)
         os.remove(filepath)
 
 
 def sanitize_jmdict():
     """
-    Produces a fully ElementTree-safe XML file from the raw JMdict download.
-
-    Two-pass sanitization:
-      Pass 1: Strip the entire DOCTYPE block (<!DOCTYPE ... ]>).
-              JMdict's DOCTYPE declares hundreds of custom entities. Python's
-              expat parser (used by xml.etree.ElementTree) silently fails to
-              yield any elements when entity declarations are present, even
-              when no entity references appear in the content. Removing the
-              DOCTYPE block entirely eliminates this issue.
-      Pass 2: Strip any residual custom entity references from element content
-              as a belt-and-suspenders measure.
-
-    The fields consumed by load_jmdict() — <keb>, <reb>, <ke_pri>, <gloss> —
-    contain plain text and are unaffected by either stripping pass.
+    Two-pass sanitization for ElementTree compatibility:
+      1. Strip entire DOCTYPE block — expat silently fails to yield elements
+         when entity declarations are present, even without references.
+      2. Strip residual entity references from content (belt-and-suspenders).
     """
-    print("[*] Sanitizing JMdict for safe native parsing...")
+    print("[*] Sanitizing JMdict for native parsing...")
     if not os.path.exists(JMDICT_RAW):
-        print(f"    [!] Missing target file: {JMDICT_RAW}")
+        print(f"    [!] Missing: {JMDICT_RAW}")
         return
 
-    entity_ref_regex = re.compile(r'&(?!amp;|lt;|gt;|quot;|apos;)[a-zA-Z0-9_\-]+;')
+    entity_ref = re.compile(r'&(?!amp;|lt;|gt;|quot;|apos;)[a-zA-Z0-9_\-]+;')
 
-    with open(JMDICT_RAW, 'r', encoding='utf-8') as f_in:
-        content = f_in.read()
+    with open(JMDICT_RAW, 'r', encoding='utf-8') as f:
+        content = f.read()
 
-    # Pass 1: strip DOCTYPE block
     content, n = re.subn(r'<!DOCTYPE\s[^[]*\[.*?\]\s*>', '', content, flags=re.DOTALL)
-    if n:
-        print(f"    -> DOCTYPE block removed ({n} occurrence(s)).")
-    else:
-        print(f"    [!] No DOCTYPE block detected — format may differ from expected.")
+    print(f"    -> DOCTYPE block removed ({n} occurrence(s)).")
+    content = entity_ref.sub('', content)
 
-    # Pass 2: strip remaining entity references
-    content = entity_ref_regex.sub('', content)
-
-    with open(JMDICT_CLEAN, 'w', encoding='utf-8') as f_out:
-        f_out.write(content)
-
+    with open(JMDICT_CLEAN, 'w', encoding='utf-8') as f:
+        f.write(content)
     if os.path.exists(JMDICT_RAW):
         os.remove(JMDICT_RAW)
-    print(f"    [+] Clean, parseable dictionary written to: {JMDICT_CLEAN}")
+    print(f"    [+] Sanitized file → {JMDICT_CLEAN}")
 
 
 def fetch_unihan():
-    """Downloads and extracts only the required relational files from Unihan."""
-    zip_path = "Unihan.zip"
+    zip_path     = "Unihan.zip"
     needed_files = [f for f in UNIHAN_FILES if not os.path.exists(f)]
-
     if not needed_files:
-        print("[+] Unihan components already present locally.")
+        print("[+] Unihan files verified locally.")
         return
-
     if not os.path.exists(zip_path):
-        print(" -> Unihan database missing.")
         download_file(UNIHAN_ZIP_URL, zip_path)
-
-    print(" -> Extracting required Unihan relational data streams...")
+    print(" -> Extracting Unihan files...")
     try:
-        with zipfile.ZipFile(zip_path, 'r') as archive:
-            for file_name in UNIHAN_FILES:
-                if file_name in archive.namelist():
-                    archive.extract(file_name, ".")
-                    print(f"    [+] Extracted: {file_name}")
+        with zipfile.ZipFile(zip_path, 'r') as z:
+            for fn in UNIHAN_FILES:
+                if fn in z.namelist():
+                    z.extract(fn, ".")
+                    print(f"    [+] {fn}")
                 else:
-                    print(f"    [!] Error: {file_name} not found in archive.")
+                    print(f"    [!] {fn} not found in archive.")
         os.remove(zip_path)
     except Exception as e:
-        print(f"[!] Structural error processing Unihan archive: {e}")
+        print(f"[!] Unihan error: {e}")
+
+
+def fetch_cedict():
+    if os.path.exists(CEDICT_PATH):
+        print(f"[+] '{CEDICT_PATH}' verified locally.")
+        return
+    download_file(CEDICT_URL, CEDICT_GZ)
+    if os.path.exists(CEDICT_GZ):
+        handle_gzip(CEDICT_GZ)
 
 
 def main():
-    print("[*] Initializing Consolidated Ingestion & Asset Alignment Phase...")
+    print("[*] Initializing asset alignment phase...")
 
-    # Phase 1: JMdict (English subset)
-    jmdict_valid = (
-        os.path.exists(JMDICT_CLEAN) and
-        os.path.getsize(JMDICT_CLEAN) >= MIN_JMDICT_BYTES
-    )
-    if jmdict_valid:
-        size_mb = os.path.getsize(JMDICT_CLEAN) // 1024 // 1024
-        print(f"[+] Asset '{JMDICT_CLEAN}' verified locally ({size_mb}MB).")
+    # Phase 1: JMdict
+    jmdict_ok = (os.path.exists(JMDICT_CLEAN) and
+                 os.path.getsize(JMDICT_CLEAN) >= MIN_JMDICT_BYTES)
+    if jmdict_ok:
+        mb = os.path.getsize(JMDICT_CLEAN) // 1024 // 1024
+        print(f"[+] '{JMDICT_CLEAN}' verified ({mb} MB).")
     else:
         if os.path.exists(JMDICT_CLEAN):
-            print(f"[!] '{JMDICT_CLEAN}' exists but is suspiciously small — re-downloading.")
+            print(f"[!] '{JMDICT_CLEAN}' too small — re-downloading.")
             os.remove(JMDICT_CLEAN)
         if os.path.exists("JMdict.xml"):
-            print("[!] Legacy 'JMdict.xml' (bilingual) detected but no longer used.")
+            print("[!] Legacy 'JMdict.xml' detected — no longer used.")
         download_file(JMDICT_URL, JMDICT_GZ)
-        print("[*] Extracting JMdict_e GZ archive...")
-        with gzip.open(JMDICT_GZ, 'rb') as f_in:
-            with open(JMDICT_RAW, 'wb') as f_out:
-                shutil.copyfileobj(f_in, f_out)
+        print("[*] Extracting...")
+        with gzip.open(JMDICT_GZ, 'rb') as fi:
+            with open(JMDICT_RAW, 'wb') as fo:
+                shutil.copyfileobj(fi, fo)
         os.remove(JMDICT_GZ)
         sanitize_jmdict()
 
-    # Phase 2: Kanji Character Meta-Resource Processing
+    # Phase 2: Kanji resources
     for filename, url in RESOURCES.items():
         if os.path.exists(filename):
-            print(f"[+] Asset '{filename}' verified locally.")
+            print(f"[+] '{filename}' verified locally.")
             continue
-        actual_dest = filename + ".gz" if "gz" in url else filename
-        download_file(url, actual_dest)
-        if actual_dest.endswith(".gz"):
-            handle_gzip(actual_dest)
+        dest = filename + ".gz" if "gz" in url else filename
+        download_file(url, dest)
+        if dest.endswith(".gz"):
+            handle_gzip(dest)
 
     # Phase 3: Unihan
     fetch_unihan()
 
-    print("\n[+] All core lexical, etymological, and radical assets mapped completely to the local environment.")
+    # Phase 4: HSK character list
+    if os.path.exists(HSK_PATH):
+        print(f"[+] '{HSK_PATH}' verified locally.")
+    else:
+        download_file(HSK_URL, HSK_PATH)
+        if not os.path.exists(HSK_PATH) or os.path.getsize(HSK_PATH) < 1024:
+            print(f"    [!] HSK download may have failed.")
+            print(f"    Manually download hsk30-chars.csv from: https://github.com/ivankra/hsk30")
+
+    # Phase 5: CC-CEDICT (Chinese compound vocabulary)
+    fetch_cedict()
+
+    print("\n[+] Asset alignment complete.")
 
 
 if __name__ == "__main__":
