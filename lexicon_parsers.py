@@ -279,6 +279,110 @@ def load_hsk_data(path="hsk30-chars.csv"):
     return hsk_map
 
 
+def load_gyoyuk_data(path="gyoyuk_hanja.csv"):
+    """
+    Loads the Korean Ministry of Education Gyoyuk Hanja (교육한자) classification.
+
+    Source: PANICBUTT0N/hanja_1800 on GitHub
+    Contains 1800 characters: 900 middle school (중학교) + 900 high school (고등학교).
+
+    The parser is format-tolerant: it locates the Hanja character column and the
+    grade/level column by scanning headers and cell content rather than assuming
+    fixed positions. Grade is normalised to 'middle' or 'high'.
+
+    Returns: {hanja_char: 'middle' | 'high'}
+    """
+    gyoyuk = {}
+
+    if not os.path.exists(path):
+        print(f"[!] Warning: '{path}' missing. Run: python download_assets.py")
+        return gyoyuk
+
+    print(f" -> Loading Gyoyuk Hanja classification from '{path}'...")
+
+    def _normalise_grade(val: str) -> str:
+        v  = val.strip()
+        vl = v.lower()
+        # Ministry of Education binary classification
+        if any(m in vl for m in ('중학교', '중', 'middle', 'junior')):
+            return 'middle'
+        if any(h in vl for h in ('고등학교', '고등', '고', 'high', 'senior')):
+            return 'high'
+        # 한국어문회 (KLH) grade format: '8급', '4급', '준3급', '특급', etc.
+        if '급' in v or '특' in v:
+            return v   # store as-is
+        # Fallback: bare numerals used in some CSVs (1 = middle, 2 = high)
+        if v == '1':
+            return 'middle'
+        if v == '2':
+            return 'high'
+        return ''
+
+    with open(path, encoding='utf-8') as f:
+        lines = f.readlines()
+
+    if not lines:
+        return gyoyuk
+
+    # Detect header and column indices
+    header = [c.strip().strip('"') for c in lines[0].split(',')]
+
+    # Find hanja column: first column whose header contains 'hanja', 'char', '한자'
+    # or fall back to column 0
+    hanja_col = 0
+    for i, h in enumerate(header):
+        if any(k in h.lower() for k in ('hanja', 'char', '한자', '자')):
+            hanja_col = i
+            break
+
+    # Find level column: any column whose header contains level/grade keywords
+    level_col = None
+    for i, h in enumerate(header):
+        if any(k in h.lower() for k in ('level', 'grade', 'school', '급', '학교', '등급')):
+            level_col = i
+            break
+
+    cjk = re.compile(r'[\u4e00-\u9fff]')
+    count = 0
+
+    for line in lines[1:]:
+        line = line.strip()
+        if not line:
+            continue
+        parts = [p.strip().strip('"') for p in line.split(',')]
+
+        # Extract Hanja character — first CJK char found in the hanja column
+        hanja_cell = parts[hanja_col] if hanja_col < len(parts) else ''
+        chars = cjk.findall(hanja_cell)
+        if not chars:
+            # Scan all columns for first CJK character
+            for p in parts:
+                chars = cjk.findall(p)
+                if chars:
+                    break
+        if not chars:
+            continue
+        char = chars[0]
+
+        # Extract grade
+        grade = ''
+        if level_col is not None and level_col < len(parts):
+            grade = _normalise_grade(parts[level_col])
+        if not grade:
+            # Scan all columns for a grade keyword
+            for p in parts:
+                grade = _normalise_grade(p)
+                if grade:
+                    break
+
+        if char and grade:
+            gyoyuk[char] = grade
+            count += 1
+
+    print(f" -> Gyoyuk index: {count} characters classified ({sum(1 for v in gyoyuk.values() if v=='middle')} middle, {sum(1 for v in gyoyuk.values() if v=='high')} high).")
+    return gyoyuk
+
+
 def load_cedict(path="cedict.txt"):
     """
     Parses CC-CEDICT to build a Chinese compound vocabulary index.

@@ -10,13 +10,36 @@ from lexicon_parsers import (
     load_kanjivg_components,
     load_jmdict,
     load_hsk_data,
-    load_cedict
+    load_cedict,
+    load_gyoyuk_data
 )
 from korean_utils import format_korean_reading
 
 INPUT_MASTER_PATH    = "master_dictionary.json"
 OUTPUT_ENRICHED_PATH = "enriched_master_dictionary.json"
 COMPOUNDS_PER_ENTRY_CAP = 50
+
+_CJK_RANGE = range(0x4E00, 0xA000)   # covers CJK Unified + Extension A
+
+
+def _cedict_sort_key(trad_word: str, trad_root: str, hsk_data: dict) -> tuple:
+    """
+    Sort key for CC-CEDICT compound entries (ascending = higher priority).
+
+    Criteria in order:
+      1. Word length          — shorter compounds are more basic
+      2. HSK sum              — sum of HSK levels of constituent CJK characters;
+                                characters absent from hsk_data default to 7
+                                (penalised relative to any in-HSK character)
+      3. Headword position    — 0 if trad_root starts the compound, 1 otherwise;
+                                headword compounds (話題, 電X) rank above tail ones (X話)
+                                at equal HSK sum
+      4. Unicode codepoints   — stability tiebreaker
+    """
+    cjk_chars = [c for c in trad_word if ord(c) in _CJK_RANGE]
+    hsk_sum   = sum(hsk_data.get(c, 7) for c in cjk_chars)
+    headword  = 0 if trad_word.startswith(trad_root) else 1
+    return (len(trad_word), hsk_sum, headword, trad_word)
 
 
 def enrich_pipeline():
@@ -35,6 +58,7 @@ def enrich_pipeline():
     jmdict_map, _  = load_jmdict()
     hsk_data       = load_hsk_data()
     cedict_map, _  = load_cedict()
+    gyoyuk_data    = load_gyoyuk_data()
 
     print("\n[*] Processing structural enrichments...")
     enriched_count = 0
@@ -123,17 +147,15 @@ def enrich_pipeline():
             if not on.get("kan_on") and unihan_char.get("kKanOn"): on["kan_on"] = unihan_char["kKanOn"]
 
             # --- Korean Hanja branch ---
-            # kKorean provides the Sino-Korean reading in Yale romanization (uppercase).
-            # format_korean_reading() converts to Hangul (primary) + RR (phonetic aid).
-            # Gyoyuk Hanja grade classification is deferred pending a clean data source.
             yale = unihan_char.get("kKorean", "")
             if yale:
                 hangul, rr = format_korean_reading(yale)
+                gyoyuk_grade = gyoyuk_data.get(trad_root)
                 entry.setdefault("regional_branches", {})["korean_hanja"] = {
-                    "yale":   yale,
-                    "hangul": hangul,
-                    "rr":     rr,
-                    "gyoyuk_grade": None   # placeholder; populated when Gyoyuk data integrated
+                    "yale":         yale,
+                    "hangul":       hangul,
+                    "rr":           rr,
+                    "gyoyuk_grade": gyoyuk_grade
                 }
             else:
                 entry.setdefault("regional_branches", {}).setdefault("korean_hanja", {})
@@ -157,7 +179,11 @@ def enrich_pipeline():
             raw_c = jmdict_map.get(trad_root, [])
         entry["verified_compounds"] = sorted(
             raw_c,
-            key=lambda c: (not c.get("high_priority", False), c.get("word", ""))
+            key=lambda c: (
+                not c.get("high_priority", False),
+                len(c.get("word", "")),    # shorter compounds are more basic
+                c.get("word", "")          # Unicode tiebreaker
+            )
         )[:COMPOUNDS_PER_ENTRY_CAP]
 
         # --- Verified CC-CEDICT compounds (Chinese) ---
@@ -169,8 +195,40 @@ def enrich_pipeline():
             raw_zh = cedict_map.get(simp_glyph, [])
         entry["verified_compounds_zh"] = sorted(
             raw_zh,
-            key=lambda c: (len(c.get("trad", "")), c.get("trad", ""))
+            key=lambda c: _cedict_sort_key(c.get("trad", ""), trad_root, hsk_data)
         )[:COMPOUNDS_PER_ENTRY_CAP]
+
+        # --- Verified Korean Hanja compounds (generated from CC-CEDICT + korean_utils) ---
+        # For each CC-CEDICT compound, look up kKorean from unihan_readings for every
+        # constituent character and concatenate Hangul syllables.
+        # Compounds where any character lacks kKorean data are skipped.
+        # Note: 두음법칙 (initial sound rule) is not applied in this pass.
+        raw_ko = []
+        for cedict_entry in entry.get("verified_compounds_zh", []):
+            trad_w  = cedict_entry.get("trad", "")
+            hangul_w = ""
+            rr_w     = ""
+            valid    = True
+            for ch in trad_w:
+                if '\u4e00' <= ch <= '\u9fff':
+                    ch_yale = (unihan_readings.get(ch) or {}).get("kKorean", "")
+                    if not ch_yale:
+                        valid = False
+                        break
+                    # Take the first listed reading (primary pronunciation)
+                    primary_yale = ch_yale.split()[0]
+                    h, r = format_korean_reading(primary_yale)
+                    hangul_w += h
+                    rr_w     += r
+            if valid and hangul_w:
+                raw_ko.append({
+                    "trad":    trad_w,
+                    "simp":    cedict_entry.get("simp", ""),
+                    "hangul":  hangul_w,
+                    "rr":      rr_w,
+                    "meaning": cedict_entry.get("meaning", "")
+                })
+        entry["verified_compounds_ko"] = raw_ko[:COMPOUNDS_PER_ENTRY_CAP]
 
         enriched_count += 1
 

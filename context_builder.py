@@ -230,7 +230,14 @@ def _compile_korean_context_matrix(payload: dict) -> str:
     hangul      = ko.get("hangul", "")
     rr          = ko.get("rr", "")
     gyoyuk      = ko.get("gyoyuk_grade")
-    gyoyuk_str  = f"Gyoyuk Grade {gyoyuk}" if gyoyuk else "Gyoyuk classification pending"
+    if gyoyuk == 'middle':
+        gyoyuk_str = "Middle School Gyoyuk (중학교용)"
+    elif gyoyuk == 'high':
+        gyoyuk_str = "High School Gyoyuk (고등학교용)"
+    elif gyoyuk and ('급' in str(gyoyuk) or '특' in str(gyoyuk)):
+        gyoyuk_str = f"KLH Grade {gyoyuk} (한국어문회 {gyoyuk})"
+    else:
+        gyoyuk_str = "Non-Gyoyuk"
 
     mv   = payload.get("modern_visuals", {}) or {}
     mc   = mv.get("components", [])
@@ -268,7 +275,15 @@ def _compile_korean_context_matrix(payload: dict) -> str:
     for comp in ac:
         matrix.append(f"  * Element '{comp}': {ad.get(comp,'Ancestral structural foundation component.')}")
 
-    # Korean compound vocabulary (hangja-eo) -- deferred pending a Korean dictionary source.
+    ko_compounds = payload.get("verified_compounds_ko", [])
+    if ko_compounds:
+        matrix.append("\n=== VERIFIED COMPOUND VOCABULARY (한자어) ===")
+        for c in ko_compounds[:10]:
+            trad_w   = c.get("trad", "")
+            hangul_w = c.get("hangul", "")
+            rr_w     = c.get("rr", "")
+            meaning  = c.get("meaning", "")
+            matrix.append(f"  * {trad_w} ({hangul_w}, {rr_w}): {meaning}")
 
     return "\n".join(matrix)
 

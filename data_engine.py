@@ -105,7 +105,9 @@ class InkstoneDataEngine:
             "simplified_chinese":    zh_branch,
             "verified_compounds":    match.get("verified_compounds",    []),
             "verified_compounds_zh": match.get("verified_compounds_zh", []),
-            # Korean Hanja branch — Hangul + RR reading from Unihan kKorean
+            # Korean compound vocabulary (generated from CC-CEDICT + korean_utils)
+            "verified_compounds_ko": match.get("verified_compounds_ko", []),
+            # Korean Hanja branch -- Hangul + RR reading from Unihan kKorean
             "korean_hanja":          (branches.get("korean_hanja") or {})
         }
 

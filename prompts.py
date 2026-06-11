@@ -37,7 +37,7 @@ STRUCTURAL OUTPUT SKELETON:
 [Write the historical analysis as the scholar you are -- draw the etymological thread from component to phonology to meaning, note what is structurally elegant or historically significant, and bring the authority of someone who has spent a lifetime with these forms. Remain strictly within the facts of the data block.]
 
 ## Attested Compound Vocabulary (熟語)
-[Include ONLY if a VERIFIED COMPOUND VOCABULARY section is present in the context matrix. List each compound with its verified kana reading and English meaning. Omit this heading entirely if no verified compound data is present.]
+[Include ONLY if a VERIFIED COMPOUND VOCABULARY section is present in the context matrix. You MUST list EVERY compound entry from that section — do not select, summarise, or omit any. Each entry must appear with its exact verified kana reading and English meaning.]
 """
 
 
@@ -107,6 +107,6 @@ STRUCTURAL OUTPUT SKELETON:
 [Trace this character's lineage with particular attention to its role in the Sino-Korean literary and scholarly tradition. Note its etymological classification, the logic of its components, and where relevant, how its usage in Korean contexts differs from or mirrors its Chinese or Japanese usage. When referencing the reading in prose, always write Hangul first followed by RR in parentheses -- e.g. 화 (hwa) -- never RR alone. Remain strictly within the facts of the data block.]
 
 ## Attested Compound Vocabulary (한자어)
-[Include ONLY if a VERIFIED COMPOUND VOCABULARY section is present in the context matrix. Omit this heading entirely if no verified compound data is present.]
+[Include ONLY if a VERIFIED COMPOUND VOCABULARY (한자어) section is present in the context matrix. List each compound in its traditional Hanja form with Hangul reading, RR romanization, and English meaning. Omit this heading entirely if no verified compound data is present.]
 """
 

@@ -14,6 +14,7 @@ Unihan_IRGSources.txt
 Unihan_Variants.txt
 cedict.txt
 hsk30-chars.csv
+gyoyuk_hanja.csv
 
 # Generated pipeline data (regenerate via init_master.py → enrich_dictionary.py → build_assets.py → build_index.py)
 master_dictionary.json

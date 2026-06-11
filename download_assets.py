@@ -12,6 +12,11 @@ JMDICT_RAW   = "JMdict_e_raw.xml"
 JMDICT_CLEAN = "JMdict_e.xml"
 MIN_JMDICT_BYTES = 5 * 1024 * 1024  # 5 MB floor — valid file is ~20–30 MB
 
+# --- Gyoyuk Hanja (교육한자) — Ministry of Education 1800-character list ---
+# 900 middle school (중학교) + 900 high school (고등학교) characters.
+GYOYUK_URL  = "https://huggingface.co/datasets/rycont/hanja-grade/resolve/main/hanja.csv"
+GYOYUK_PATH = "gyoyuk_hanja.csv"
+
 # --- CC-CEDICT (Chinese-English dictionary for Chinese compound vocabulary) ---
 # Format per line: Traditional Simplified [pinyin] /def1/def2/.../
 # ~120,000 entries; both traditional and simplified forms per entry.
@@ -173,7 +178,16 @@ def main():
             print(f"    [!] HSK download may have failed.")
             print(f"    Manually download hsk30-chars.csv from: https://github.com/ivankra/hsk30")
 
-    # Phase 5: CC-CEDICT (Chinese compound vocabulary)
+    # Phase 5: Gyoyuk Hanja list
+    if os.path.exists(GYOYUK_PATH):
+        print(f"[+] '{GYOYUK_PATH}' verified locally.")
+    else:
+        download_file(GYOYUK_URL, GYOYUK_PATH)
+        if not os.path.exists(GYOYUK_PATH) or os.path.getsize(GYOYUK_PATH) < 1024:
+            print(f"    [!] Gyoyuk download may have failed.")
+            print(f"    Source: https://github.com/PANICBUTT0N/hanja_1800")
+
+    # Phase 6: CC-CEDICT (Chinese compound vocabulary)
     fetch_cedict()
 
     print("\n[+] Asset alignment complete.")
