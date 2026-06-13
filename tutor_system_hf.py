@@ -17,23 +17,23 @@ from context_builder import compile_llm_context_matrix
 _ZH_TRIGGERS = {
     'chinese', 'mandarin', 'sinitic',
     'chinois', 'mandarine',
-    '\u4e2d\u6587', '\u666e\u901a\u8bdd', '\u666e\u901a\u8a71', '\u6c49\u8bed', '\u6f22\u8a9e',
+    '中文', '普通话', '普通話', '汉语', '漢語',
     '/zh', 'zh:',
 }
 
 _JA_TRIGGERS = {
     'japanese', 'kanji', 'kana', 'hiragana', 'katakana',
-    'jlpt', 'joyo', 'j\u014dy\u014d', 'onyomi', 'kunyomi',
+    'jlpt', 'joyo', 'jōyō', 'onyomi', 'kunyomi',
     "on'yomi", "kun'yomi", 'shinjitai', 'kyujitai',
     'japonais', 'japonaise',
-    '\u65e5\u672c\u8a9e', '\u6f22\u5b57', '\u4eee\u540d', '\u5e73\u4eee\u540d', '\u7247\u4eee\u540d',
+    '日本語', '漢字', '仮名', '平仮名', '片仮名',
     '/ja', 'ja:',
 }
 
 _KO_TRIGGERS = {
     'korean', 'hanja', 'hangul', 'hangeul', 'sino-korean',
-    'cor\u00e9en', 'hancha',
-    '\ud55c\uad6d\uc5b4', '\ud55c\uc790', '\ud55c\uae00', '\uc870\uc120\uc5b4', '\u6f22\u5b57\u97f3',
+    'coréen', 'hancha',
+    '한국어', '한자', '한글', '조선어', '漢字音',
     '/ko', 'ko:',
 }
 
@@ -47,15 +47,15 @@ def _is_valid_for_lang(target_char: str, payload: dict, lang: str) -> bool:
     Returns True if the queried character form is appropriate for the given
     language profile.
 
-    Japanese profile \u2014 skip if target is the simplified Chinese form and is
+    Japanese profile — skip if target is the simplified Chinese form and is
     distinct from both the traditional root and the Japanese shinjitai:
-        \u5e7f (simp-ZH of \u5ee3, not the shinjitai \u5e83) \u2192 skip Japanese profile
+        广 (simp-ZH of 廣, not the shinjitai 広) → skip Japanese profile
 
-    Chinese profile \u2014 skip if target is a Japanese shinjitai that is NOT also
+    Chinese profile — skip if target is a Japanese shinjitai that is NOT also
     the simplified Chinese form:
-        \u5e83 (shinjitai of \u5ee3, not the simp-ZH \u5e7f) \u2192 skip Chinese profile
+        広 (shinjitai of 廣, not the simp-ZH 广) → skip Chinese profile
 
-    Traditional root (\u5ee3) \u2192 valid for both profiles.
+    Traditional root (廣) → valid for both profiles.
     """
     trad_root = payload.get("historical_glyph", target_char)
     is_shin   = payload.get("is_shinjitai", False)
@@ -113,10 +113,10 @@ class InkstoneHybridTutor:
     def detect_language(self, text: str) -> list:
         """
         Returns the list of language profiles to generate, always in
-        CHINESE \u2192 JAPANESE \u2192 KOREAN order.
+        CHINESE → JAPANESE → KOREAN order.
 
-        No triggers \u2192 all three profiles (maximum information, consistent order).
-        Explicit trigger(s) \u2192 only the triggered language(s), same order.
+        No triggers → all three profiles (maximum information, consistent order).
+        Explicit trigger(s) → only the triggered language(s), same order.
         """
         t = text.lower()
         has_zh = any(trigger in t for trigger in _ZH_TRIGGERS)
@@ -184,7 +184,7 @@ class InkstoneHybridTutor:
                     continue
 
                 resolved = payload.get("historical_glyph", char)
-                print(f"\n[Data Engine: {char} \u2192 {resolved}]")
+                print(f"\n[Data Engine: {char} → {resolved}]")
 
                 ran_any = False
                 for lang in langs:
@@ -192,7 +192,7 @@ class InkstoneHybridTutor:
                         if multi:
                             label = _LANG_LABELS[lang]
                             print(f"\n{_SEP}")
-                            print(f"  \u25c6  {label} PROFILE \u2014 not applicable for this character form")
+                            print(f"  ◆  {label} PROFILE — not applicable for this character form")
                             print(_SEP)
                         continue
 
@@ -212,7 +212,7 @@ class InkstoneHybridTutor:
 
         # --- PATH B: DENSE SEMANTIC SEARCH ---
         else:
-            print("[*] No literal ideographs \u2014 executing dense semantic search...")
+            print("[*] No literal ideographs — executing dense semantic search...")
             print("=" * 70)
 
             hits = self.vector_search_engine.search(user_input, top_k=3)
