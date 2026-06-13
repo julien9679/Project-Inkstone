@@ -383,6 +383,70 @@ def load_gyoyuk_data(path="gyoyuk_hanja.csv"):
     return gyoyuk
 
 
+
+def load_kengdic(path="kengdic.tsv"):
+    """
+    Load Kengdic Korean/English dictionary (garfieldnate/kengdic, MPL 2.0/LGPL).
+
+    The TSV has columns: id, surface (Hangul word), hanja, gloss (English),
+    level, created, source.
+
+    Returns a dict keyed by each constituent Hanja character in the compound:
+        { '作': [{"hangul": "작품", "hanja": "作品", "gloss": "A work of art"}, ...],
+          '品': [{"hangul": "작품", "hanja": "作品", "gloss": "A work of art"}, ...] }
+
+    Only entries where 'hanja' is populated and contains CJK characters are
+    indexed. Entries mixing Hanja and Hangul in the hanja column (e.g. '改作하다')
+    are skipped — those are grammatical forms, not pure compound vocabulary.
+    """
+    import csv as _csv
+
+    kengdic_map = {}
+
+    if not os.path.exists(path):
+        print(f"[!] Warning: '{path}' missing. Run: python download_assets.py")
+        return kengdic_map
+
+    print(f" -> Loading Kengdic from '{path}'...")
+
+    cjk_re   = re.compile(r'[\u4e00-\u9fff]')
+    hangul_re = re.compile(r'[\uAC00-\uD7A3]')
+    count    = 0
+
+    with open(path, encoding='utf-8') as f:
+        reader = _csv.DictReader(f, delimiter='\t')
+        for row in reader:
+            hanja_str  = (row.get('hanja')   or '').strip()
+            hangul_str = (row.get('surface') or '').strip()
+            gloss_str  = (row.get('gloss')   or '').strip()
+
+            if not hanja_str or not hangul_str:
+                continue
+
+            # Skip entries mixing Hanja + Hangul in the hanja field (grammatical forms)
+            if hangul_re.search(hanja_str):
+                continue
+
+            hanja_chars = cjk_re.findall(hanja_str)
+            if not hanja_chars:
+                continue
+
+            entry = {"hangul": hangul_str, "hanja": hanja_str, "gloss": gloss_str}
+
+            for char in set(hanja_chars):
+                kengdic_map.setdefault(char, []).append(entry)
+                count += 1
+
+    total_chars = len(kengdic_map)
+    total_with_gloss = sum(
+        1 for entries in kengdic_map.values()
+        for e in entries if e["gloss"]
+    )
+    print(f" -> Kengdic: {total_chars} characters indexed, "
+          f"{count} compound entries ({total_with_gloss} with English gloss).")
+    return kengdic_map
+
+
 def load_cedict(path="cedict.txt"):
     """
     Parses CC-CEDICT to build a Chinese compound vocabulary index.

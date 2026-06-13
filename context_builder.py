@@ -282,7 +282,7 @@ def _compile_korean_context_matrix(payload: dict) -> str:
             trad_w   = c.get("trad", "")
             hangul_w = c.get("hangul", "")
             rr_w     = c.get("rr", "")
-            meaning  = c.get("meaning", "")
+            meaning  = c.get("gloss") or c.get("meaning", "")
             matrix.append(f"  * {trad_w} ({hangul_w}, {rr_w}): {meaning}")
 
     return "\n".join(matrix)

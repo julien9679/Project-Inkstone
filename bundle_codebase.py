@@ -15,7 +15,10 @@ files_to_bundle = [
     "init_master.py",
     "build_assets.py",
     "build_index.py",
-    "tutor_system_hf.py"
+    "tutor_system_hf.py",
+    "korean_utils.py",
+    "overrides.py",
+    "session.py"
 ]
 
 output_file = "project_inkstone_context.txt"

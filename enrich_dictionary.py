@@ -11,9 +11,10 @@ from lexicon_parsers import (
     load_jmdict,
     load_hsk_data,
     load_cedict,
-    load_gyoyuk_data
+    load_gyoyuk_data,
+    load_kengdic
 )
-from korean_utils import format_korean_reading
+from korean_utils import format_korean_reading, hangul_to_rr
 
 INPUT_MASTER_PATH    = "master_dictionary.json"
 OUTPUT_ENRICHED_PATH = "enriched_master_dictionary.json"
@@ -59,6 +60,7 @@ def enrich_pipeline():
     hsk_data       = load_hsk_data()
     cedict_map, _  = load_cedict()
     gyoyuk_data    = load_gyoyuk_data()
+    kengdic_map    = load_kengdic()
 
     print("\n[*] Processing structural enrichments...")
     enriched_count = 0
@@ -198,36 +200,36 @@ def enrich_pipeline():
             key=lambda c: _cedict_sort_key(c.get("trad", ""), trad_root, hsk_data)
         )[:COMPOUNDS_PER_ENTRY_CAP]
 
-        # --- Verified Korean Hanja compounds (generated from CC-CEDICT + korean_utils) ---
-        # For each CC-CEDICT compound, look up kKorean from unihan_readings for every
-        # constituent character and concatenate Hangul syllables.
-        # Compounds where any character lacks kKorean data are skipped.
-        # Note: 두음법칙 (initial sound rule) is not applied in this pass.
+        # --- Verified Korean Hanja compounds from Kengdic ---
         raw_ko = []
-        for cedict_entry in entry.get("verified_compounds_zh", []):
-            trad_w  = cedict_entry.get("trad", "")
-            hangul_w = ""
-            rr_w     = ""
-            valid    = True
-            for ch in trad_w:
-                if '\u4e00' <= ch <= '\u9fff':
-                    ch_yale = (unihan_readings.get(ch) or {}).get("kKorean", "")
-                    if not ch_yale:
-                        valid = False
-                        break
-                    # Take the first listed reading (primary pronunciation)
-                    primary_yale = ch_yale.split()[0]
-                    h, r = format_korean_reading(primary_yale)
-                    hangul_w += h
-                    rr_w     += r
-            if valid and hangul_w:
-                raw_ko.append({
-                    "trad":    trad_w,
-                    "simp":    cedict_entry.get("simp", ""),
-                    "hangul":  hangul_w,
-                    "rr":      rr_w,
-                    "meaning": cedict_entry.get("meaning", "")
-                })
+        for ko_entry in kengdic_map.get(trad_root, []):
+            hangul_w = ko_entry["hangul"]
+            rr_w     = hangul_to_rr(hangul_w)
+            raw_ko.append({
+                "trad":   ko_entry["hanja"],
+                "hangul": hangul_w,
+                "rr":     rr_w,
+                "gloss":  ko_entry["gloss"]
+            })
+        # Deduplicate by (trad, hangul) — kengdic has multiple source entries
+        # for the same compound. Keep the record with the longest gloss.
+        seen_ko = {}
+        for c in raw_ko:
+            key = (c["trad"], c["hangul"])
+            if key not in seen_ko or len(c["gloss"]) > len(seen_ko[key]["gloss"]):
+                seen_ko[key] = c
+        raw_ko = list(seen_ko.values())
+
+        # Single-character entries are not Korean compounds — standalone Hanja
+        # readings don't function as independent words in Korean the way kanji do in Japanese.
+        raw_ko = [c for c in raw_ko if len(c["trad"]) > 1]
+
+        raw_ko.sort(key=lambda c: (
+            len(c["trad"]),
+            0 if c["trad"].startswith(trad_root) else 1,
+            0 if c["gloss"] else 1,
+            c["hangul"]
+        ))
         entry["verified_compounds_ko"] = raw_ko[:COMPOUNDS_PER_ENTRY_CAP]
 
         enriched_count += 1

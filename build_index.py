@@ -102,6 +102,16 @@ def main():
             )
             text_to_encode += f"\nChinese Compound Examples (CC-CEDICT): {zh_sample}"
 
+        # Kengdic Korean Hanja compound examples — authentic Korean vocabulary
+        ko_compounds = entry.get("verified_compounds_ko", [])
+        if ko_compounds:
+            ko_sample = "; ".join(
+                f"{c['hangul']} ({c['trad']}, {c['rr']})"
+                + (f": {c['gloss']}" if c.get("gloss") else "")
+                for c in ko_compounds[:5]
+            )
+            text_to_encode += f"\nKorean Hanja Compound Examples (Kengdic): {ko_sample}"
+
         entry["rag_payload"] = text_to_encode
 
         vec = get_embedding(text_to_encode, tokenizer, model)

@@ -17,6 +17,13 @@ MIN_JMDICT_BYTES = 5 * 1024 * 1024  # 5 MB floor — valid file is ~20–30 MB
 GYOYUK_URL  = "https://huggingface.co/datasets/rycont/hanja-grade/resolve/main/hanja.csv"
 GYOYUK_PATH = "gyoyuk_hanja.csv"
 
+# --- Kengdic (Korean/English dictionary — Joe Speigle / garfieldnate) ---
+# TSV: id, surface (Hangul word), hanja, gloss (English), level, created, source
+# Indexed by constituent Hanja character -> Korean vocabulary entries.
+# License: MPL 2.0 / LGPL 2.0 or later. Replaces CC-CEDICT as Korean compound source.
+KENGDIC_URL  = "https://raw.githubusercontent.com/garfieldnate/kengdic/master/kengdic.tsv"
+KENGDIC_PATH = "kengdic.tsv"
+
 # --- CC-CEDICT (Chinese-English dictionary for Chinese compound vocabulary) ---
 # Format per line: Traditional Simplified [pinyin] /def1/def2/.../
 # ~120,000 entries; both traditional and simplified forms per entry.
@@ -133,6 +140,17 @@ def fetch_cedict():
         handle_gzip(CEDICT_GZ)
 
 
+def fetch_kengdic():
+    if os.path.exists(KENGDIC_PATH):
+        kb = os.path.getsize(KENGDIC_PATH) // 1024
+        print(f"[+] '{KENGDIC_PATH}' verified locally ({kb} KB).")
+        return
+    download_file(KENGDIC_URL, KENGDIC_PATH)
+    if not os.path.exists(KENGDIC_PATH) or os.path.getsize(KENGDIC_PATH) < 1024:
+        print(f"    [!] Kengdic download may have failed.")
+        print(f"    Manual URL: {KENGDIC_URL}")
+
+
 def main():
     print("[*] Initializing asset alignment phase...")
 
@@ -189,6 +207,9 @@ def main():
 
     # Phase 6: CC-CEDICT (Chinese compound vocabulary)
     fetch_cedict()
+
+    # Phase 7: Kengdic (Korean/English dictionary — replaces CC-CEDICT for Korean compounds)
+    fetch_kengdic()
 
     print("\n[+] Asset alignment complete.")
 

@@ -41,7 +41,8 @@ def initialize_environment():
     model = AutoModelForCausalLM.from_pretrained(
         MODEL_ID,
         quantization_config=bnb_config,
-        device_map="auto"
+        device_map={"": 0}   # single-GPU: place everything directly on device 0,
+                             # bypassing the auto-mapper's conservative multi-device logic
     )
     model.eval()
 
