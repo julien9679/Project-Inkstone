@@ -1,71 +1,68 @@
-# session.py
 """
-Real conversation history for Project Inkstone.
+InkstoneSession: lightweight session state for Project Inkstone.
 
-Stores the actual exchange — user messages and assistant responses — as a
-proper turn list. CJK characters are collected from user messages as they
-appear; this drives which character data gets injected into the model context.
-
-No parsing, no routing metadata, no structured character tracking beyond
-the simple ordered list of characters the user has mentioned.
+Stores the context matrices generated during profile runs so that
+follow-up queries can be answered conversationally without re-running
+the full data pipeline. Also maintains a compact turn log so the
+model has enough thread to follow a conversation without blowing the
+E2B context window with full scholarly profiles.
 """
-import re
 
-_CJK_RE = re.compile(r'[\u4e00-\u9fff\u3400-\u4dbf]')
+MAX_LOG_TURNS = 6  # 3 user + 3 assistant, enough context without pressure
 
 
-class ConversationSession:
+class InkstoneSession:
+    def __init__(self):
+        # { char: { lang: context_matrix_str } }
+        self.char_contexts: dict = {}
+        # Rolling log: [{"role": "user"|"assistant", "text": "..."}]
+        self._log: list = []
 
-    def __init__(self, max_turns: int = 6):
-        self._history = []   # list of {"role": ..., "content": ...}
-        self._chars   = []   # ordered unique CJK chars from user messages
-        self.max_turns = max_turns
+    # ------------------------------------------------------------------
+    # Context matrix storage
+    # ------------------------------------------------------------------
 
-    def add_user(self, message: str):
-        self._history.append({"role": "user", "content": message})
-        for ch in _CJK_RE.findall(message):
-            if ch not in self._chars:
-                self._chars.append(ch)
-        self._trim()
+    def store_context(self, char: str, lang: str, context: str) -> None:
+        """Store the context matrix used to generate a profile this session."""
+        self.char_contexts.setdefault(char, {})[lang] = context
 
-    def add_assistant(self, message: str):
-        self._history.append({"role": "assistant", "content": message})
+    def get_context(self, char: str, lang: str) -> str | None:
+        """Return a previously stored context matrix, or None."""
+        return self.char_contexts.get(char, {}).get(lang)
 
-    def _trim(self):
-        """Remove oldest user+assistant pair when over limit."""
-        user_count = sum(1 for t in self._history if t["role"] == "user")
-        while user_count > self.max_turns:
-            for i, t in enumerate(self._history):
-                if t["role"] == "user":
-                    self._history.pop(i)
-                    if i < len(self._history) and self._history[i]["role"] == "assistant":
-                        self._history.pop(i)
-                    break
-            user_count -= 1
+    def has_context(self, char: str, lang: str) -> bool:
+        return self.get_context(char, lang) is not None
 
-    def get_chars(self) -> list:
-        """All unique CJK characters mentioned by the user, in order of first appearance."""
-        return list(self._chars)
+    def get_all_contexts_for_char(self, char: str) -> dict:
+        """All lang→context entries stored for a character this session."""
+        return dict(self.char_contexts.get(char, {}))
 
-    def get_history(self, max_assistant_len: int = 400) -> list:
+    def profiled_chars(self) -> list:
+        return list(self.char_contexts.keys())
+
+    # ------------------------------------------------------------------
+    # Turn log
+    # ------------------------------------------------------------------
+
+    def add_turn(self, role: str, text: str) -> None:
+        """Append a turn; trim to MAX_LOG_TURNS."""
+        self._log.append({"role": role, "text": text})
+        if len(self._log) > MAX_LOG_TURNS:
+            self._log = self._log[-MAX_LOG_TURNS:]
+
+    def format_log(self) -> str:
         """
-        Conversation history for model injection.
-        Long assistant responses are truncated to keep the context manageable.
+        Compact string representation of recent turns for prompt injection.
+        Only logged if non-empty.
         """
-        result = []
-        for turn in self._history:
-            if turn["role"] == "assistant" and len(turn["content"]) > max_assistant_len:
-                content = turn["content"][:max_assistant_len] + "\n[…]"
-            else:
-                content = turn["content"]
-            result.append({"role": turn["role"], "content": content})
-        return result
+        if not self._log:
+            return ""
+        lines = ["=== RECENT CONVERSATION ==="]
+        for turn in self._log:
+            prefix = "User" if turn["role"] == "user" else "Inkstone"
+            lines.append(f"  [{prefix}] {turn['text']}")
+        return "\n".join(lines)
 
-    @property
-    def is_empty(self) -> bool:
-        return len(self._history) == 0
-
-    def reset(self):
-        self._history.clear()
-        self._chars.clear()
+    def has_history(self) -> bool:
+        return bool(self._log)
 
