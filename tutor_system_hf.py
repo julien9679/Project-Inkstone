@@ -1,45 +1,19 @@
 #!/usr/bin/env python3
 import os
-import re
 import torch
 from transformers import TextStreamer
 
 import config
-import prompts
+from lang_detect import detect_language, extract_cjk_characters, LANG_LABELS
+from prompt_ja import JAPANESE_SYSTEM_PROMPT
+from prompt_zh import CHINESE_SYSTEM_PROMPT
+from prompt_ko import KOREAN_SYSTEM_PROMPT
 from session import InkstoneSession
 from search_engine import InkstoneQueryEngine
 from data_engine import InkstoneDataEngine
 from context_builder import compile_llm_context_matrix
 
-# ---------------------------------------------------------------------------
-# Language detection trigger sets
-# ---------------------------------------------------------------------------
-
-_ZH_TRIGGERS = {
-    'chinese', 'mandarin', 'sinitic',
-    'chinois', 'mandarine',
-    '中文', '普通話', '普通话', '汉语', '漢語',
-    '/zh', 'zh:',
-}
-
-_JA_TRIGGERS = {
-    'japanese', 'kanji', 'kana', 'hiragana', 'katakana',
-    'jlpt', 'joyo', 'jōyō', 'onyomi', 'kunyomi',
-    "on'yomi", "kun'yomi", 'shinjitai', 'kyujitai',
-    'japonais', 'japonaise',
-    '日本語', '漢字', '仮名', '平仮名', '片仮名',
-    '/ja', 'ja:',
-}
-
-_KO_TRIGGERS = {
-    'korean', 'hanja', 'hangul', 'hangeul', 'sino-korean',
-    'coréen', 'hancha',
-    '한국어', '한자', '한글', '조선어', '漢字音',
-    '/ko', 'ko:',
-}
-
-_LANG_LABELS  = {'ja': 'JAPANESE', 'zh': 'CHINESE', 'ko': 'KOREAN HANJA'}
-_LANG_PROMPTS = {'ja': None, 'zh': None, 'ko': None}   # wired after import
+_LANG_PROMPTS = {'ja': JAPANESE_SYSTEM_PROMPT, 'zh': CHINESE_SYSTEM_PROMPT, 'ko': KOREAN_SYSTEM_PROMPT}
 _SEP          = '━' * 70
 
 # ---------------------------------------------------------------------------
@@ -122,36 +96,10 @@ class InkstoneHybridTutor:
             eos_ids.update(self.tokenizer.all_special_ids)
         self.final_eos_ids = list(filter(None, eos_ids))
 
-        # Wire prompt lookup after import
-        _LANG_PROMPTS['ja'] = prompts.SYSTEM_PROMPT
-        _LANG_PROMPTS['zh'] = prompts.CHINESE_SYSTEM_PROMPT
-        _LANG_PROMPTS['ko'] = prompts.KOREAN_SYSTEM_PROMPT
-
         self.last_chars = []       # most recently analysed characters
         self.session    = InkstoneSession()
 
-    # -----------------------------------------------------------------------
 
-    def detect_language(self, text: str) -> list:
-        """
-        Returns the list of language profiles to generate, always in
-        CHINESE → JAPANESE → KOREAN order.
-        No triggers → all three profiles.
-        """
-        t = text.lower()
-        has_zh = any(trigger in t for trigger in _ZH_TRIGGERS)
-        has_ja = any(trigger in t for trigger in _JA_TRIGGERS)
-        has_ko = any(trigger in t for trigger in _KO_TRIGGERS)
-
-        langs = []
-        if has_zh: langs.append('zh')
-        if has_ja: langs.append('ja')
-        if has_ko: langs.append('ko')
-
-        return langs if langs else ['zh', 'ja', 'ko']
-
-    def extract_cjk_characters(self, text: str) -> list:
-        return re.compile(r'[\u4e00-\u9fff]').findall(text)
 
     # -----------------------------------------------------------------------
     # Inference — full scholarly profile
@@ -232,7 +180,7 @@ class InkstoneHybridTutor:
     # -----------------------------------------------------------------------
 
     def route_query(self, user_input: str):
-        langs  = self.detect_language(user_input)
+        langs  = detect_language(user_input)
         multi  = len(langs) > 1
 
         # ------------------------------------------------------------------
@@ -247,7 +195,7 @@ class InkstoneHybridTutor:
         # CJK at all; those chars are all known by definition (they were
         # just discussed).
         # ------------------------------------------------------------------
-        query_chars      = self.extract_cjk_characters(user_input)
+        query_chars      = extract_cjk_characters(user_input)
         known_in_session = set(self.session.profiled_chars())
 
         if query_chars:
@@ -264,7 +212,7 @@ class InkstoneHybridTutor:
 
         # --- PATH A-PROFILE: characters new to this session ---
         if fresh_chars:
-            profile_str = ' + '.join(_LANG_LABELS[l] for l in langs)
+            profile_str = ' + '.join(LANG_LABELS[l] for l in langs)
             print(f"[*] CJK targets: {', '.join(fresh_chars)}  |  Profiles: {profile_str}")
             print("=" * 70)
 
@@ -282,12 +230,12 @@ class InkstoneHybridTutor:
                     if not _is_valid_for_lang(char, payload, lang):
                         if multi:
                             print(f"\n{_SEP}")
-                            print(f"  ◆  {_LANG_LABELS[lang]} PROFILE — not applicable for this character form")
+                            print(f"  ◆  {LANG_LABELS[lang]} PROFILE — not applicable for this character form")
                             print(_SEP)
                         continue
 
                     if multi:
-                        print(f"\n{_SEP}\n  ◆  {_LANG_LABELS[lang]} PROFILE\n{_SEP}")
+                        print(f"\n{_SEP}\n  ◆  {LANG_LABELS[lang]} PROFILE\n{_SEP}")
 
                     context = compile_llm_context_matrix(payload, lang=lang)
                     self.execute_inference(context, user_input,
@@ -312,14 +260,14 @@ class InkstoneHybridTutor:
                 for lang in langs:
                     stored = self.session.get_context(char, lang)
                     if stored:
-                        label = _LANG_LABELS.get(lang, lang.upper())
+                        label = LANG_LABELS.get(lang, lang.upper())
                         context_sections.append(
                             f"=== SESSION CONTEXT: {char} [{label}] ===\n{stored}"
                         )
 
             if context_sections:
                 print(f"[*] Follow-up on: {', '.join(convo_chars)}"
-                      f"  |  {', '.join(_LANG_LABELS[l] for l in langs)}")
+                      f"  |  {', '.join(LANG_LABELS[l] for l in langs)}")
                 print("=" * 70)
                 combined_context = "\n\n".join(context_sections)
                 turn_log         = self.session.format_log()
@@ -368,7 +316,7 @@ class InkstoneHybridTutor:
             self.session.add_turn(
                 "assistant",
                 f"Covered: {', '.join(all_chars)} "
-                f"[{', '.join(_LANG_LABELS[l] for l in langs)}]"
+                f"[{', '.join(LANG_LABELS[l] for l in langs)}]"
             )
             self.last_chars = list(all_chars)
 

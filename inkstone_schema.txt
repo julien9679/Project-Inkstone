@@ -1,0 +1,178 @@
+PROJECT INKSTONE — FILE INTERACTION SCHEMA
+==========================================
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART 1 — MODULE DEPENDENCY GRAPH (imports)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+LEAF MODULES (no internal imports)
+  config.py              — hardware init, model constants (MODEL_ID, TEMPERATURE, etc.)
+  overrides.py           — static shinjitai override table; apply_overrides()
+  korean_utils.py        — Yale→Hangul→RR converters; format_korean_reading(), hangul_to_rr()
+  lang_detect.py         — trigger sets; detect_language(), extract_cjk_characters(), LANG_LABELS
+  pinyin_utils.py        — tone map; format_mandarin(), format_compound_pinyin()
+  prompt_ja.py           — SYSTEM_PROMPT (Japanese scholarly prompt)
+  prompt_zh.py           — CHINESE_SYSTEM_PROMPT
+  prompt_ko.py           — KOREAN_SYSTEM_PROMPT
+  parsers_unihan.py      — load_unihan_data()
+  parsers_japanese.py    — load_kanjidic2(), load_kanjivg_components(), load_jmdict()
+  parsers_chinese.py     — load_hanzi_etymology(), load_hsk_data(), load_cedict()
+  parsers_korean.py      — load_gyoyuk_data(), load_kengdic()
+  session.py             — InkstoneSession (char_contexts, turn log)
+
+SECOND-ORDER MODULES (import from leaves only)
+  context_ja.py          ← (no imports)
+  context_zh.py          ← pinyin_utils
+  context_ko.py          ← (no imports)
+
+  init_master.py         ← overrides
+
+  enrich_dictionary.py   ← parsers_unihan, parsers_japanese, parsers_chinese,
+                           parsers_korean, korean_utils
+
+THIRD-ORDER MODULES
+  context_builder.py     ← context_ja, context_zh, context_ko
+
+  data_engine.py         ← (stdlib only — loads final_runtime_dictionary.json)
+  search_engine.py       ← (stdlib + torch — loads runtime_index.pt, compound_map.json)
+
+  build_assets.py        ← (stdlib only — reads enriched_master_dictionary.json)
+  build_index.py         ← (stdlib + torch + transformers — reads final_runtime_dictionary.json)
+
+APPLICATION ENTRY POINT
+  tutor_system_hf.py     ← config, lang_detect, prompt_ja, prompt_zh, prompt_ko,
+                           session, search_engine, data_engine, context_builder
+
+UTILITIES
+  download_assets.py     ← (stdlib only — fetches external data files)
+  bundle_codebase.py     ← (stdlib only — concatenates source files for LLM context)
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART 2 — EXTERNAL DATA FILES (read/written by each script)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+download_assets.py
+  WRITES:
+    JMdict_e.xml               (~25 MB)  — Japanese compound dictionary
+    kanjidic2.xml              (~7 MB)   — kanji metadata (grade, JLPT, readings)
+    kanjivg.xml                (~20 MB)  — kanji visual component decomposition
+    dictionary.txt             (~5 MB)   — Make Me a Hanzi etymology data
+    Unihan_Readings.txt        — on'yomi, Sino-Korean readings, kDefinition
+    Unihan_IRGSources.txt      — IRG source data
+    Unihan_Variants.txt        — simplified/traditional variant mappings
+    hsk30-chars.csv            (~200 KB) — HSK 3.0 character list
+    gyoyuk_hanja.csv           (~50 KB)  — Korean Gyoyuk Hanja grades
+    kengdic.tsv                (~11 MB)  — Korean/English Hanja vocabulary
+    cedict.txt                 (~9 MB)   — CC-CEDICT Chinese/English dictionary
+
+init_master.py
+  READS:  Unihan_Variants.txt, Unihan_Readings.txt,
+          joyokanji-onyomi.csv, joyokanji-kunyomi.csv, dictionary.txt
+  WRITES: master_dictionary.json
+
+enrich_dictionary.py
+  READS:  master_dictionary.json, kanjidic2.xml, kanjivg.xml, JMdict_e.xml,
+          Unihan_Readings.txt, hsk30-chars.csv, cedict.txt,
+          gyoyuk_hanja.csv, kengdic.tsv
+  WRITES: enriched_master_dictionary.json
+
+build_assets.py
+  READS:  enriched_master_dictionary.json
+  WRITES: final_runtime_dictionary.json, compound_map.json
+
+build_index.py
+  READS:  final_runtime_dictionary.json
+  MODEL:  intfloat/multilingual-e5-base (HuggingFace, loaded at runtime)
+  WRITES: runtime_index.pt
+
+tutor_system_hf.py (runtime, no writes)
+  READS:  final_runtime_dictionary.json (via data_engine)
+          compound_map.json             (via search_engine)
+          runtime_index.pt              (via search_engine)
+  MODEL:  google/gemma-4-e2b-it (BitsAndBytes 4-bit NF4, loaded at startup)
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART 3 — BUILD ORDER (first-time or full rebuild)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Step 1   python download_assets.py
+         Downloads all external data files.
+         Safe to re-run — skips already-present files.
+
+Step 2   python init_master.py
+         Builds master_dictionary.json from Joyo CSV + Unihan variant map.
+         Must re-run if joyokanji-onyomi.csv or joyokanji-kunyomi.csv change.
+
+Step 3   python enrich_dictionary.py
+         Enriches master_dictionary.json with etymology, readings, JLPT/HSK/Gyoyuk
+         grades, and compound vocabulary (JMdict/CC-CEDICT/Kengdic).
+         Produces enriched_master_dictionary.json.
+         Must re-run when: any parser module changes, or when new data sources
+         (e.g. a new kengdic.tsv) are downloaded.
+
+Step 4   python build_assets.py
+         Compiles enriched_master_dictionary.json into the runtime-optimised
+         final_runtime_dictionary.json and compound_map.json.
+         Must re-run after Step 3.
+
+Step 5   python build_index.py
+         Encodes all 8000+ character payloads into the multilingual-e5-base
+         vector space and saves runtime_index.pt.
+         Requires CUDA (RTX 3060 12GB). ~10–15 minutes on first run.
+         Must re-run after Step 4 if indexed text content changes.
+
+Step 6   python tutor_system_hf.py
+         Runtime application. No data files are written.
+         Steps 1–5 must have completed successfully before first run.
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART 4 — PARTIAL REBUILD TRIGGERS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Change in ...                          → Re-run from Step ...
+─────────────────────────────────────────────────────────────────
+prompt_ja/zh/ko.py                     tutor_system_hf.py only (runtime)
+lang_detect.py, session.py             tutor_system_hf.py only (runtime)
+context_ja/zh/ko.py, context_builder   tutor_system_hf.py only (runtime)
+korean_utils.py                        3 → 4 → 5 → 6
+parsers_korean.py or kengdic.tsv       3 → 4 → 5 → 6
+parsers_chinese.py or cedict.txt       3 → 4 → 5 → 6
+parsers_japanese.py or JMdict_e.xml    3 → 4 → 5 → 6
+parsers_unihan.py or Unihan_*.txt      3 → 4 → 5 → 6
+overrides.py                           2 → 3 → 4 → 5 → 6
+joyokanji-onyomi/kunyomi.csv           2 → 3 → 4 → 5 → 6
+build_index.py (indexed text)          5 → 6
+build_assets.py                        4 → 5 → 6
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PART 5 — FILE SIZE SUMMARY (post-modularisation)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Previously monolithic → now split:
+  lexicon_parsers.py (24,641)  →  parsers_unihan   (1,412)
+                                   parsers_japanese  (9,107)
+                                   parsers_chinese   (6,842)
+                                   parsers_korean    (5,084)
+
+  prompts.py (12,204)          →  prompt_ja         (4,865)
+                                   prompt_zh         (3,775)
+                                   prompt_ko         (3,590)
+
+  context_builder.py (13,527)  →  pinyin_utils      (1,576)
+                                   context_ja        (4,116)
+                                   context_zh        (2,882)
+                                   context_ko        (2,928)
+                                   context_builder     (953)  ← dispatch only
+
+  tutor_system_hf.py (15,800)  →  lang_detect       (2,107)
+                                   tutor_system_hf  (14,051)
+
+Largest remaining files (no further split warranted):
+  parsers_japanese.py    9,107  — kanjidic2 XML parser is inherently dense
+  enrich_dictionary.py  11,226  — single pipeline, cohesive
+  tutor_system_hf.py    14,051  — application entry point
+

@@ -5,20 +5,39 @@ import os
 # Precise tracking list of your decoupled files
 files_to_bundle = [
     "instructions.txt",
+    # Core configuration
     "config.py",
-    "prompts.py",
-    "data_engine.py",
+    # Language detection
+    "lang_detect.py",
+    # Prompts (one per language)
+    "prompt_ja.py",
+    "prompt_zh.py",
+    "prompt_ko.py",
+    # Lexicon parsers (split by data source)
+    "parsers_unihan.py",
+    "parsers_japanese.py",
+    "parsers_chinese.py",
+    "parsers_korean.py",
+    # Context matrix builders (split by language)
+    "pinyin_utils.py",
+    "context_ja.py",
+    "context_zh.py",
+    "context_ko.py",
     "context_builder.py",
+    # Runtime components
+    "data_engine.py",
     "search_engine.py",
-    "lexicon_parsers.py",
-    "enrich_dictionary.py",
+    "session.py",
+    "tutor_system_hf.py",
+    # Korean utilities
+    "korean_utils.py",
+    # Enrichment pipeline
+    "overrides.py",
     "init_master.py",
+    "enrich_dictionary.py",
     "build_assets.py",
     "build_index.py",
-    "tutor_system_hf.py",
-    "korean_utils.py",
-    "overrides.py",
-    "session.py"
+    "download_assets.py",
 ]
 
 output_file = "project_inkstone_context.txt"

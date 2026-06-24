@@ -3,17 +3,10 @@ import json
 import os
 import copy
 
-from lexicon_parsers import (
-    load_hanzi_etymology,
-    load_unihan_data,
-    load_kanjidic2,
-    load_kanjivg_components,
-    load_jmdict,
-    load_hsk_data,
-    load_cedict,
-    load_gyoyuk_data,
-    load_kengdic
-)
+from parsers_unihan  import load_unihan_data
+from parsers_japanese import load_kanjidic2, load_kanjivg_components, load_jmdict
+from parsers_chinese  import load_hanzi_etymology, load_hsk_data, load_cedict
+from parsers_korean   import load_gyoyuk_data, load_kengdic
 from korean_utils import format_korean_reading, hangul_to_rr
 
 INPUT_MASTER_PATH    = "master_dictionary.json"

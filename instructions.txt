@@ -25,7 +25,13 @@ Convert to vector matrix:
 python3 build_index.py
 
 
-Then launch:
+Bundle the codebase:
 
 6
+python3 bundle_codebase.py
+
+
+Then launch:
+
+7
 python3 tutor_system_hf.py
