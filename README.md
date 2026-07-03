@@ -14,6 +14,14 @@ Project Inkstone generates scholarly profiles of individual CJK characters — e
 
 The guiding principle is data fidelity: the language model writes its analysis only from verified dictionary data retrieved for each character. Readings, romanisations, component meanings, and compound vocabulary are never invented — they come from the retrieval layer, not the model's parametric memory.
 
+## Try it online
+
+A hosted demo runs on Hugging Face Spaces — no local GPU or build required:
+
+**🤗 [huggingface.co/spaces/julienp79/project-inkstone](https://huggingface.co/spaces/julienp79/project-inkstone)**
+
+The Space keeps the same retrieval layer (structured lookup + dense vector search) running on CPU, but offloads generation to a serverless model (`google/gemma-3-12b-it`) in place of the local quantised Gemma, so it fits on free hardware. Its prose therefore differs slightly from a full local run.
+
 ## What it does
 
 Given a character, Inkstone produces up to three independent profiles — Chinese, Japanese, and Korean Hanja — each with its own scholarly system prompt and each grounded in the appropriate sources:
@@ -53,8 +61,8 @@ Two models are pulled from Hugging Face on first run:
 Clone the repository and install the Python dependencies:
 
 ```bash
-git clone https://github.com/<your-username>/project-inkstone.git
-cd project-inkstone
+git clone https://github.com/julien9679/Project-Inkstone.git
+cd Project-Inkstone
 pip install -r requirements.txt
 ```
 
